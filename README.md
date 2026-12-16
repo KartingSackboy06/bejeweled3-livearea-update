@@ -72,7 +72,8 @@ Working:
 
 In progress or known issues:
 
-- Some screens still show Xbox-specific text or art, such as the Leaderboards tab art and "Show Gamer Card".
+- A few messages that should never appear still mention Xbox LIVE (for example "connection to Xbox LIVE has been
+  lost").
 - Performance work at stock clocks is ongoing. Some scenes drop frames.
 - Memory use and long-session stability are still being tested on hardware.
 - The build steps below have not been re-tested from a clean checkout. They may need fixes.
@@ -161,6 +162,11 @@ The port is distributed as changes on top of bejeweled3-nx. The `port/` folder c
      art; the controller is drawn from vector shapes in `vita_controls_art.py`.
      ```
      python3 port/tools/rsb_vita_controls.py main_vita.rsb main.rsb --kenney <path to the unzipped Kenney pack>
+     ```
+   - Replace the Xbox-specific text, such as "LB"/"RB" and "Gamertag", with Vita wording. This edits the file in
+     place:
+     ```
+     python3 port/tools/rsb_vita_strings.py main.rsb
      ```
    - Build the shader pack. The game's shaders are translated with XenosRecomp and compiled to Vita GXP. Run the
      game once; it saves any missing shaders to `ux0:data/bejeweled3/shader_capture/`. Copy those files into
