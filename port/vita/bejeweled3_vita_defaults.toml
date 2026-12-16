@@ -1,0 +1,33 @@
+# bejeweled3-vita: the Vita build's fixed settings, compiled in (as app/bejeweled3_switch_defaults.toml on the Switch).
+# ux0:data/bejeweled3/bejeweled3.toml holds the player's options and overrides these key by key.
+license_mask = 1
+# Renut's renderer is the only one on the Vita (plume's GXM back end); the native one needs Vulkan.
+bejeweled3_renderer = "renut"
+# First hardware runs: a log file in ux0:data/bejeweled3/logs (turn off for release builds).
+log_level = "info"
+log_to_file = true
+bejeweled3_touch_log = false
+xam_guest_signin = true
+# The Vita's screen is 960x544: render at 960x540, 0.75 of the game's 1280x720 (OPTIMIZATION_RULES 1.5a: render
+# directly at the screen's size; the scale comes in multiples of 180 lines, 540 is the nearest). Was 720: 1280x720
+# render targets on the first console run, more memory for nothing.
+bejeweled3_render_height_handheld = 540
+
+# Host-heap budget (80 MB on the Vita). The exact-range read cache (64 MB on the PC) kept every big read the game made:
+# backgrounds and music of each level, until the heap ran out (bot run 2026-12-16: 20.8 MB in 51 blocks after a few
+# levels, then std::bad_alloc). Off; the SD reads it saved are a level load's, not gameplay's.
+masseffect_io_ranges_mb = 0
+# Read-ahead windows: 8 files x 256 KB (16 on the PC).
+masseffect_io_windows_max = 8
+audio_xma_in_worker = 1
+audio_maxqframes = 16
+# Renut's memory limits (2026-12-16): without them nothing ever released a texture on the Vita (the policy is on by
+# default on the Switch only, and GXM reports no budget): a 17-minute bot soak grew from 23 to 76 MB of the 96 MB CDRAM
+# heap. Above the cap, textures not drawn for 120 frames go (made again from guest memory when drawn).
+banjo_renut_memory_policy = true
+bejeweled3_renut_texture_cap_mb = 48
+banjo_renut_stream_cache_mb = 24
+# Local leaderboards (2026-12-16, apply_vita_live.py + sdk_extra/xam_leaderboards.cpp): the profile is "signed in to
+# Xbox Live", so the game's own leaderboard screens open; a local store (ux0:data/bejeweled3/bejeweled3/leaderboards)
+# answers them, top 10 per mode, under the Vita's username.
+xam_live_signin = true
