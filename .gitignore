@@ -6,3 +6,6 @@ __pycache__/
 *.pack
 *.gxp
 /build/
+
+# Working notes, kept local (the user, 2026-12-16). README.md, NOTICE.md and licenses/ stay: required.
+port/*.md

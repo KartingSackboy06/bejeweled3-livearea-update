@@ -12,6 +12,7 @@
  */
 #if defined(__vita__)
 
+#include <psp2/io/fcntl.h>
 #include <psp2/io/stat.h>
 #include <psp2/kernel/clib.h>
 #include <psp2/kernel/processmgr.h>
@@ -27,15 +28,32 @@ unsigned int _newlib_heap_size_user = 80 * 1024 * 1024;  /* renderer milestone 2
 unsigned int sceLibcHeapSize = 4 * 1024 * 1024;
 const unsigned int sceUserMainThreadStackSize = 2 * 1024 * 1024;
 
+/* The clocks asked for at start (the [pace] report prints them). */
+int rex_vita_clocks[4];
+
 /* Before main (and after newlib's heap exists): clocks and the writable data folder (app0: is read-only). */
 __attribute__((constructor)) static void rex_vita_runtime_init(void) {
-  /* Usual port clocks; return values ignored: whether they hold is a hardware check. */
-  scePowerSetArmClockFrequency(444);
-  scePowerSetBusClockFrequency(222);
-  scePowerSetGpuClockFrequency(222);
-  scePowerSetGpuXbarClockFrequency(166);
   sceIoMkdir("ux0:data", 0777);
   sceIoMkdir("ux0:data/bejeweled3", 0777);
+  /* Clocks: the console's stock ones (CPU 333, bus 111, GPU 111, crossbar 111 MHz), the target the port is tuned for.
+     ux0:data/bejeweled3/clocks.txt ("cpu bus gpu xbar" in MHz, e.g. "444 222 222 166") overrides them, for
+     comparisons on the same build. The clocks the system gives are logged. */
+  int clk[4] = {333, 111, 111, 111};
+  SceUID fd = sceIoOpen("ux0:data/bejeweled3/clocks.txt", SCE_O_RDONLY, 0);
+  if (fd >= 0) {
+    char buf[64] = {0};
+    sceIoRead(fd, buf, sizeof(buf) - 1);
+    sceIoClose(fd);
+    int v[4];
+    if (sscanf(buf, "%d %d %d %d", &v[0], &v[1], &v[2], &v[3]) == 4) memcpy(clk, v, sizeof(clk));
+  }
+  scePowerSetArmClockFrequency(clk[0]);
+  scePowerSetBusClockFrequency(clk[1]);
+  scePowerSetGpuClockFrequency(clk[2]);
+  scePowerSetGpuXbarClockFrequency(clk[3]);
+  /* Only the request is logged: scePowerGet*ClockFrequency this early left Vita3K's renderer white. */
+  rex_vita_clocks[0] = clk[0]; rex_vita_clocks[1] = clk[1]; rex_vita_clocks[2] = clk[2]; rex_vita_clocks[3] = clk[3];
+  sceClibPrintf("bejeweled3-vita: clocks %d/%d/%d/%d MHz (CPU/bus/GPU/xbar)\n", clk[0], clk[1], clk[2], clk[3]);
   /* The runtime's "executable folder" is "." on the Vita (filesystem_posix.cpp): everything is relative to here. */
   chdir("ux0:data/bejeweled3");
   sceClibPrintf("bejeweled3-vita: heap %u MiB, main stack %u KiB\n", _newlib_heap_size_user >> 20,
@@ -207,8 +225,24 @@ static volatile char g_thread_lock;
 
 SceUID __real_sceKernelCreateThread(const char *name, SceKernelThreadEntry entry, int prio, SceSize stack,
                                     SceUInt attr, int affinity, const SceKernelThreadOptParam *opt);
+/* C8 (2026-12-17, port/OPTIMIZATIONS.md): core 0 is the guest main thread's alone. Profile hw16: core 0 also ran the
+   host main thread (~10%), the audio worker (~13%) and small threads, so the game thread got ~93% of it and shared
+   its L1 caches; cores 1-2 had ~50% free. A thread created for "any core" now gets cores 1-2 (an explicit mask is
+   kept; the guest main thread pins itself to core 0 as it starts, xthread.cpp). Off: ux0:data/bejeweled3/core0_shared
+   exists. */
+static int g_core0_shared = -1;
+static int rex_core0_shared(void) {
+  if (g_core0_shared < 0) {
+    SceIoStat st;
+    g_core0_shared = sceIoGetstat("ux0:data/bejeweled3/core0_shared", &st) >= 0;
+  }
+  return g_core0_shared;
+}
+
 SceUID __wrap_sceKernelCreateThread(const char *name, SceKernelThreadEntry entry, int prio, SceSize stack,
                                     SceUInt attr, int affinity, const SceKernelThreadOptParam *opt) {
+  if ((affinity == 0 || affinity == SCE_KERNEL_CPU_MASK_USER_ALL) && !rex_core0_shared())
+    affinity = SCE_KERNEL_CPU_MASK_USER_1 | SCE_KERNEL_CPU_MASK_USER_2;
   const SceUID id = __real_sceKernelCreateThread(name, entry, prio, stack, attr, affinity, opt);
   if (id >= 0) {
     while (__atomic_test_and_set(&g_thread_lock, __ATOMIC_ACQUIRE)) {}
@@ -230,6 +264,9 @@ __attribute__((constructor)) static void rex_record_main_thread(void) {
   g_threads[0] = sceKernelGetThreadId();
   memcpy(g_thread_name[0], "main", 5);
   g_thread_n = 1;
+  /* C8: the host main thread leaves core 0 to the guest main thread. */
+  if (!rex_core0_shared())
+    sceKernelChangeThreadCpuAffinityMask(0, SCE_KERNEL_CPU_MASK_USER_1 | SCE_KERNEL_CPU_MASK_USER_2);
 }
 
 /* The runtime's thread names (rex::thread set_name / set_current_thread_name), shown in RexVitaThreadReport. */
@@ -244,6 +281,22 @@ void RexVitaNameThread(int uid, const char *name) {
       break;
     }
   __atomic_clear(&g_thread_lock, __ATOMIC_RELEASE);
+}
+
+/* The runtime's name of a thread (the profiler's [prof] lines); 0 when it has none. */
+int RexVitaThreadName(int uid, char *out, int cap) {
+  int found = 0;
+  if (cap <= 0) return 0;
+  out[0] = 0;
+  while (__atomic_test_and_set(&g_thread_lock, __ATOMIC_ACQUIRE)) {}
+  for (unsigned i = 0; i < g_thread_n; ++i)
+    if (g_threads[i] == uid && g_thread_name[i][0]) {
+      snprintf(out, cap, "%s", g_thread_name[i]);
+      found = 1;
+      break;
+    }
+  __atomic_clear(&g_thread_lock, __ATOMIC_RELEASE);
+  return found;
 }
 
 int RexVitaThreadReport(char *out, int cap) {
@@ -273,3 +326,13 @@ int RexVitaThreadReport(char *out, int cap) {
 }
 
 #endif /* __vita__ */
+
+/* The clocks now, for the [pace] lines (the player may change them mid-run with a plugin). */
+int rex_vita_live_clock(int which) {
+  switch (which) {
+    case 0: return scePowerGetArmClockFrequency();
+    case 1: return scePowerGetBusClockFrequency();
+    case 2: return scePowerGetGpuClockFrequency();
+    default: return scePowerGetGpuXbarClockFrequency();
+  }
+}

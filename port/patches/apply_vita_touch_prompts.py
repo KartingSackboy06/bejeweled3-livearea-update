@@ -114,25 +114,35 @@ uint16_t GlyphButton(const uint8_t* base, uint32_t image) {{
 
 void PromptFrame() {{ g_prompt_frame.fetch_add(1, std::memory_order_relaxed); }}
 
-void PollLiveTaps(uint64_t frame) {{
-  static int up_in = -1;
-  static float tx = 0, ty = 0;
-  if (up_in > 0 && --up_in == 0) {{
-    Push(Phase::kEnded, tx, ty);
-    up_in = -1;
+void PollLiveTaps(uint64_t frame) {{  // "x y" taps, "x1 y1 x2 y2" swipes (6 moves, then the end)
+  static int step = -1;
+  static float x0 = 0, y0 = 0, x1 = 0, y1 = 0;
+  constexpr int kMoves = 6;
+  if (step >= 0) {{
+    if (step < kMoves) {{
+      ++step;
+      const float k = float(step) / kMoves;
+      Push(Phase::kMoved, x0 + (x1 - x0) * k, y0 + (y1 - y0) * k);
+    }} else {{
+      Push(Phase::kEnded, x1, y1);
+      step = -1;
+    }}
+    return;
   }}
   const std::string path = REXCVAR_GET(bejeweled3_touch_live_file);
-  if (path.empty() || frame % 15 != 0 || up_in > 0) return;
+  if (path.empty() || frame % 15 != 0) return;
   if (FILE* f = std::fopen(path.c_str(), "rb")) {{
-    float x = 0, y = 0;
-    const int n = std::fscanf(f, "%f %f", &x, &y);
+    float v[4] = {{}};
+    const int n = std::fscanf(f, "%f %f %f %f", &v[0], &v[1], &v[2], &v[3]);
     std::fclose(f);
     std::remove(path.c_str());
-    if (n == 2) {{
-      tx = x / 1280.0f;
-      ty = y / 720.0f;
-      Push(Phase::kBegan, tx, ty);
-      up_in = 4;
+    if (n >= 2) {{
+      x0 = v[0] / 1280.0f;
+      y0 = v[1] / 720.0f;
+      x1 = n == 4 ? v[2] / 1280.0f : x0;
+      y1 = n == 4 ? v[3] / 720.0f : y0;
+      Push(Phase::kBegan, x0, y0);
+      step = n == 4 ? 0 : kMoves - 3;  // a tap: up after 3 frames
     }}
   }}
 }}
@@ -142,10 +152,6 @@ uint16_t PromptAt(int32_t x, int32_t y) {{
   std::lock_guard<std::mutex> lock(g_prompt_lock);
   const uint32_t now = g_prompt_frame.load(std::memory_order_relaxed);
   constexpr int32_t kPad = 10, kLabel = 190;
-  if (REXCVAR_GET(bejeweled3_touch_log)) {
-    for (const PromptGlyph& g : g_prompts)
-      if (g.button) REXLOG_INFO("[touch] glyph {:04X} at {} {} {}x{}, {} frames ago", g.button, g.x, g.y, g.w, g.h, now - g.frame);
-  }
   for (const PromptGlyph& g : g_prompts) {{
     if (!g.button || now - g.frame > 3) continue;
     int32_t right = g.x + g.w + kPad;
@@ -167,11 +173,11 @@ REX_HOOK_RAW(sub_{ADDR}) {{  // Image::BltF(src, f1 x, f2 y, srcRect*, clipRect*
     const uint32_t rect = ctx.r5.u32;
     PromptGlyph g{{button, int16_t(ctx.f1.f64), int16_t(ctx.f2.f64), int16_t(Load32(base, rect + 8)),
                   int16_t(Load32(base, rect + 12)), g_prompt_frame.load(std::memory_order_relaxed)}};
-    if (g.w <= 0 || g.h <= 0) {  // the rectangle reads empty here: the glyph images' own sizes
+    if (g.w <= 0 || g.h <= 0) {{  // the rectangle reads empty here: the glyph images' own sizes
       const bool shoulder = button == 0x0100 || button == 0x0200;
       g.w = shoulder ? 131 : 42;
       g.h = shoulder ? 58 : 42;
-    }
+    }}
     std::lock_guard<std::mutex> lock(g_prompt_lock);
     bool placed = false;
     for (PromptGlyph& o : g_prompts) {{  // the same glyph at the same place: refresh it

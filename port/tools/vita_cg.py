@@ -323,7 +323,25 @@ def translate(path):
     src = (PRELUDE + alpha + ''.join(bgra_defines) + '\n'.join(defines) + '\n'
            + 'void main(\n    ' + ',\n    '.join(sig) + ')\n{\n    '
            + '\n    '.join(inits + text.split('\n')) + '\n}\n')
+    if stage == 1:
+        src = scalar_constants(src)
     return stage, tex_mask, input_mask, src
+
+
+def scalar_constants(src):
+    """Pixel shaders: each constant used becomes a uniform of its own (`uniform float4 cu12`) in place of the 256-entry
+    BUFFER[0]. A buffer is read from memory by every fragment on the SGX; default uniforms are loaded into registers
+    once a draw (the back end fills them from the constant buffer). Measured on the console: the buffer made a
+    full-screen pass ~30 ms at 111 MHz. A computed index keeps the buffer."""
+    body = src.replace('#define g_C(INDEX) g_Consts.c[INDEX]', '')
+    if re.search(r'\bg_C\((?!\d+\))', body):
+        return src
+    used = sorted({int(n) for n in re.findall(r'\bg_C\((\d+)\)', body)})
+    body = re.sub(r'\bg_C\((\d+)\)', r'cu\1', body)
+    body = body.replace('struct RenutConsts { float4 c[256]; };\n', '')
+    decl = ',\n    '.join(f'uniform float4 cu{n}' for n in used)
+    return body.replace('uniform RenutConsts g_Consts : BUFFER[0]', decl) if used else \
+        body.replace('uniform RenutConsts g_Consts : BUFFER[0],\n    ', '')
 
 
 # ---- pack ----------------------------------------------------------------------------------------------------------

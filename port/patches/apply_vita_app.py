@@ -102,8 +102,8 @@ edit('app/cmake/bejeweled3_renut_gpu.cmake', [
      'if((REXGLUE_PLATFORM_SWITCH AND NOT REXGLUE_SWITCH_LINK_NVK) OR REXGLUE_PLATFORM_VITA)\n'
      '    target_compile_definitions(banjo_renut_gpu PRIVATE BEJEWELED3_NO_VULKAN=1)'),
 ])
-# The VPK: eboot.bin (SELF), param.sfo with ATTRIBUTE2=12, placeholder LiveArea art (port/vita/sce_sys, generated:
-# no game data). The link map as on the Switch, for console profiles.
+# The VPK: eboot.bin (SELF), param.sfo with ATTRIBUTE2=12, LiveArea art (port/vita/sce_sys, made by
+# tools/vita_livearea_art.py from the game's own art; shipped with the port). The link map as on the Switch, for console profiles.
 edit('app/CMakeLists.txt', [
     ('# Lockstep gate (port/OPTIMIZATION_RULES.md 4.1)',
      'if(REXGLUE_PLATFORM_VITA)\n'

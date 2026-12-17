@@ -29,6 +29,91 @@
 // vita_runtime.c: live host allocations of 64 KB+ summed by caller (heap growth diagnosis). Weak: optional.
 extern "C" int RexVitaHeapReport(char *out, int cap, int top) __attribute__((weak));
 extern "C" int RexVitaThreadReport(char *out, int cap) __attribute__((weak));
+extern "C" int RexVitaThreadName(int uid, char *out, int cap) __attribute__((weak));
+extern "C" int rex_vita_live_clock(int which);  // vita_runtime.c: the clock now (MHz)
+extern "C" int rex_vita_clocks[4];  // vita_runtime.c: the clocks asked for at start
+
+// ---- guest function profiler (the profiling build: apply_vita_prof.py, bj3_vita_prof_on.h) ------------------------
+// Each guest function's prologue pushes its name on its thread's shadow stack (bejeweled3_pch.h); a sampler thread
+// looks at every registered thread each 2 ms and counts, for threads the kernel says are running, the top frame
+// (self) and every frame on the stack (inclusive). [prof] lines each report. Inert in a normal build (no thread
+// registers).
+struct Bj3ProfThread {
+    volatile uint32_t depth;
+    const char *volatile frames[128];
+};
+thread_local Bj3ProfThread *bj3_prof_tls = nullptr;
+namespace {
+constexpr int kProfThreads = 48;
+struct ProfSlot {
+    Bj3ProfThread *t = nullptr;
+    SceUID id = -1;
+    char name[32] = {};
+    uint64_t running = 0, ready = 0, waiting = 0, host = 0;
+    std::unordered_map<const char *, uint32_t> self, incl;
+};
+ProfSlot g_prof[kProfThreads];
+std::atomic<int> g_profCount{0};
+std::mutex g_profMutex;
+uint64_t g_profSamples = 0;
+int ProfSampler(SceSize, void *) {
+    const char *seen[128];
+    for (;;) {
+        sceKernelDelayThread(2000);
+        const int n = g_profCount.load(std::memory_order_acquire);
+        std::lock_guard<std::mutex> lock(g_profMutex);
+        ++g_profSamples;
+        for (int i = 0; i < n; ++i) {
+            ProfSlot &s = g_prof[i];
+            if (!s.t) continue;
+            SceKernelThreadInfo info{};
+            info.size = sizeof(info);
+            if (sceKernelGetThreadInfo(s.id, &info) < 0) continue;
+            if (!s.name[0]) std::memcpy(s.name, info.name, sizeof(s.name) - 1);
+            if (info.status & SCE_THREAD_READY) ++s.ready;
+            if (info.status & (SCE_THREAD_WAITING | SCE_THREAD_STANDBY)) ++s.waiting;
+            if (!(info.status & SCE_THREAD_RUNNING)) continue;
+            ++s.running;
+            uint32_t d = s.t->depth;
+            if (d == 0 || d > 100000) {
+                ++s.host;
+                continue;
+            }
+            if (d > 128) d = 128;
+            const char *top = s.t->frames[d - 1];
+            if (top) ++s.self[top];
+            int ns = 0;
+            for (uint32_t k = 0; k < d; ++k) {
+                const char *f = s.t->frames[k];
+                if (!f) continue;
+                bool dup = false;
+                for (int j = 0; j < ns && !dup; ++j) dup = seen[j] == f;
+                if (dup) continue;
+                seen[ns++] = f;
+                ++s.incl[f];
+            }
+        }
+    }
+    return 0;
+}
+}  // namespace
+extern "C" Bj3ProfThread *bj3_prof_register(void) {
+    if (bj3_prof_tls) return bj3_prof_tls;
+    auto *t = new Bj3ProfThread();
+    t->depth = 0;
+    bj3_prof_tls = t;
+    std::lock_guard<std::mutex> lock(g_profMutex);
+    const int i = g_profCount.load();
+    if (i >= kProfThreads) return t;
+    g_prof[i].t = t;
+    g_prof[i].id = sceKernelGetThreadId();
+    g_profCount.store(i + 1, std::memory_order_release);
+    if (i == 0) {
+        const SceUID th = sceKernelCreateThread("bj3_prof_sampler", ProfSampler, 64, 0x4000, 0, 0, nullptr);
+        if (th >= 0) sceKernelStartThread(th, 0, nullptr);
+    }
+    return t;
+}
 
 namespace plume {
 
@@ -36,6 +121,105 @@ namespace {
 
 GxmStats g_stats;
 void (*g_log)(const char *) = nullptr;
+
+// The profiler's report (see Bj3ProfThread): each thread that ran, its top functions by own and inclusive samples.
+void Log(const char *fmt, ...);
+// "void __imp__sub_8243CD70(PPCContext&, uint8_t*)" -> "sub_8243CD70"; a localized native
+// "... bejeweled3::...::n_8244F2E8::Native(...)" -> "n_8244F2E8" (the game function it replaces, compiled native).
+std::string ProfName(const char *pretty) {
+    std::string s(pretty);
+    const size_t paren = s.find('(');
+    if (paren != std::string::npos) s.resize(paren);
+    const size_t nat = s.rfind("::Native");
+    if (nat != std::string::npos) {
+        s.resize(nat);
+        const size_t c = s.rfind("::");
+        if (c != std::string::npos) s = s.substr(c + 2);
+        return s + "*";  // * = native copy
+    }
+    size_t cut = s.rfind("::");
+    if (cut != std::string::npos) s = s.substr(cut + 2);
+    cut = s.rfind(' ');
+    if (cut != std::string::npos) s = s.substr(cut + 1);
+    if (s.rfind("__imp__", 0) == 0) s = s.substr(7);
+    return s;
+}
+
+void ProfReport() {
+    std::lock_guard<std::mutex> lock(g_profMutex);
+    if (!g_profSamples) return;
+    Log("[prof] %llu sample rounds (2 ms) this window", (unsigned long long)g_profSamples);
+    const int n = g_profCount.load();
+    for (int i = 0; i < n; ++i) {
+        ProfSlot &s = g_prof[i];
+        const uint64_t samplesTotal = g_profSamples;
+        if (s.running * 100 >= samplesTotal * 3) {
+            auto top = [](const std::unordered_map<const char *, uint32_t> &m, int k) {
+                std::vector<std::pair<uint32_t, const char *>> v;
+                v.reserve(m.size());
+                for (auto &e : m) v.emplace_back(e.second, e.first);
+                std::partial_sort(v.begin(), v.begin() + std::min<size_t>(k, v.size()), v.end(),
+                                  [](auto &a, auto &b) { return a.first > b.first; });
+                v.resize(std::min<size_t>(k, v.size()));
+                return v;
+            };
+            const double run = double(s.running);
+            Log("[prof] thread %s: running %.0f%%, ready (wanting a core) %.0f%%, waiting %.0f%%; host code %.0f%% of its "
+                "running samples",
+                (RexVitaThreadName && RexVitaThreadName(s.id, s.name, sizeof(s.name)), s.name),
+                100.0 * s.running / samplesTotal, 100.0 * s.ready / samplesTotal, 100.0 * s.waiting / samplesTotal,
+                run ? 100.0 * s.host / run : 0.0);
+            // Up to 60 entries each (the long tail matters: hw15's drawing was spread over hundreds of
+            // functions), 14 a line; continuation lines repeat the label.
+            auto emit = [&](const char *label, const std::unordered_map<const char *, uint32_t> &m) {
+                char line[1024];
+                int len = 0, k = 0;
+                for (auto &e : top(m, 60)) {
+                    if (100.0 * e.first / run < 0.2) break;
+                    len += snprintf(line + len, sizeof(line) - len, " %s %.1f%%", ProfName(e.second).c_str(),
+                                    100.0 * e.first / run);
+                    if (++k % 14 == 0) { Log("[prof]   %s:%s", label, line); len = 0; line[0] = 0; }
+                }
+                if (len) Log("[prof]   %s:%s", label, line);
+            };
+            emit("self", s.self);
+            emit("inclusive", s.incl);
+        }
+        s.running = s.ready = s.waiting = s.host = 0;
+        s.self.clear();
+        s.incl.clear();
+    }
+    g_profSamples = 0;
+}
+
+// Frame pacing over each report window (600 presents).
+struct Pace {
+    uint64_t windowStart = 0, slow = 0, verySlow = 0, worstUs = 0, frames = 0;
+} g_pace;
+// Where the CPU waited for the GPU (us, per report window): textures/buffers the CPU touches, the per-frame scratch
+// ring, command fences (Renut waiting for a frame), and the display queue; and the time replaying command lists.
+enum WaitKind { kWaitResource, kWaitTransient, kWaitFence, kWaitKinds };
+std::atomic<uint64_t> g_waitUsBy[kWaitKinds], g_waitsBy[kWaitKinds], g_replayUs{0}, g_presentUs{0};
+
+// Hardware experiment (only when ux0:data/bejeweled3/gxm_experiment.txt exists): the mode changes at each report
+// (10 s), so one run on the console shows what the GPU time is made of. A thread timestamps each scene's completion.
+// Pixel cost bisect: the game's pixel shaders swapped for a flat colour, then for one texture read.
+enum ExpMode { kExpNormal, kExpFlat, kExpTex, kExpNoPixels, kExpNoBlend, kExpPoint, kExpModes, kExpNoDepth = 100,
+               kExpNoDraws };
+const char *const kExpNames[kExpModes] = {"normal", "flat colour shader", "one-texture shader",
+                                          "no pixels (region clip all)", "blending off", "point filtering"};
+int g_expCycles = 0;
+bool g_exp = false;
+int g_expMode = kExpNormal;
+struct SceneTime {
+    uint32_t serial = 0, draws = 0, w = 0, h = 0;
+    bool swapchain = false, depth = false;
+    uint64_t submitUs = 0, doneUs = 0;
+};
+constexpr uint32_t kSceneRing = 2048;
+SceneTime g_sceneTimes[kSceneRing];
+std::atomic<uint32_t> g_sceneTimesHead{0};  // scenes submitted
+uint32_t g_sceneDrawStart = 0;
 
 void Log(const char *fmt, ...) {
     char buf[768];
@@ -47,6 +231,14 @@ void Log(const char *fmt, ...) {
         g_log(buf);
     } else {
         fprintf(stderr, "[plume_gxm] %s\n", buf);
+    }
+    // On the console stderr goes nowhere: the same lines go to ux0:data/bejeweled3/perf.log (the working folder),
+    // written fresh each start, at most 4 MB.
+    static FILE *file = fopen("perf.log", "w");
+    static size_t written = 0;
+    if (file && written < (4u << 20)) {
+        written += fprintf(file, "%s\n", buf);
+        fflush(file);
     }
 }
 
@@ -272,12 +464,15 @@ uint32_t CompletedSerial() { return g.notif ? *g.notif : 0; }
 
 bool SerialDone(uint32_t serial) { return serial == 0 || int32_t(CompletedSerial() - serial) >= 0; }
 
-void WaitSerial(uint32_t serial) {
+void WaitSerial(uint32_t serial, int kind = kWaitResource) {
     if (SerialDone(serial)) return;
     const uint64_t t0 = sceKernelGetProcessTimeWide();
     g_stats.waits++;
     while (!SerialDone(serial)) sceKernelDelayThread(50);
-    g_stats.waitUs += sceKernelGetProcessTimeWide() - t0;
+    const uint64_t dt = sceKernelGetProcessTimeWide() - t0;
+    g_stats.waitUs += dt;
+    g_waitUsBy[kind] += dt;
+    g_waitsBy[kind]++;
 }
 
 // The serial the open scene (or the next one) gets when it ends.
@@ -314,7 +509,7 @@ void TransientNextFrame() {
     g.transientPartSerial[g.transientPart] = PendingSerial() - (g.inScene ? 0 : 1);
     g.transientPart = (g.transientPart + 1) % 3;
     g.transientHead = 0;
-    WaitSerial(g.transientPartSerial[g.transientPart]);
+    WaitSerial(g.transientPartSerial[g.transientPart], kWaitTransient);
 }
 
 void *PatcherHostAlloc(void *, SceSize size) { return malloc(size); }
@@ -407,6 +602,32 @@ bool InitGxm() {
     g.transient = GpuAllocate(kTransientBytes, 256, false);
     g.ready = g.ctx && g.patcher && g.ramp16.ptr && g.transient.ptr;
     Log("GXM ready: context, shader patcher, %s", g.ready ? "ok" : "FAILED");
+    {
+        SceIoStat st;
+        g_exp = sceIoGetstat("ux0:data/bejeweled3/gxm_experiment.txt", &st) >= 0;
+        if (g_exp) {
+            Log("[exp] GPU experiment on: the mode changes at each report (%s, %s, %s, %s, %s, %s)", kExpNames[0],
+                kExpNames[1], kExpNames[2], kExpNames[3], kExpNames[4], kExpNames[5]);
+            // Timestamps each scene's completion (the GPU writes its serial to the notification word).
+            SceUID th = sceKernelCreateThread("plume_gpu_timer", [](SceSize, void *) -> int {
+                uint32_t tail = 0;
+                for (;;) {
+                    const uint32_t done = CompletedSerial();
+                    const uint32_t head = g_sceneTimesHead.load(std::memory_order_acquire);
+                    if (head - tail > kSceneRing) tail = head - kSceneRing;
+                    while (tail != head) {
+                        SceneTime &t = g_sceneTimes[tail % kSceneRing];
+                        if (int32_t(done - t.serial) < 0) break;
+                        t.doneUs = sceKernelGetProcessTimeWide();
+                        tail++;
+                    }
+                    sceKernelDelayThread(100);
+                }
+                return 0;
+            }, 0x10000100, 0x4000, 0, 0, nullptr);
+            if (th >= 0) sceKernelStartThread(th, 0, nullptr);
+        }
+    }
     return g.ready;
 }
 
@@ -474,6 +695,10 @@ const HostCg kHostShaders[] = {
      "{\n"
      "    return color * tex2D(s0, uv.xy);\n"
      "}\n"},
+    // GPU experiment stand-ins for the game's pixel shaders (gxm_experiment.txt).
+    {"exp_flat_ps", 1, "float4 main() : COLOR\n{\n    return float4(0.6, 0.3, 0.8, 0.5);\n}\n"},
+    {"exp_tex_ps", 1,
+     "float4 main(float4 uv : TEXCOORD0, uniform sampler2D s0 : TEXUNIT0) : COLOR\n{\n    return tex2D(s0, uv.xy);\n}\n"},
     // Fullscreen passes that read texels: WPOS is the pixel centre; u_texel = (1/width, 1/height, push translate).
     {"resolve_copy_ps", 1,
      "float4 main(float4 wpos : WPOS, uniform sampler2D s0 : TEXUNIT0, uniform float4 u_texel) : COLOR\n"
@@ -575,6 +800,11 @@ bool LoadOrCompile(const std::string &src, bool fragment, uint64_t key, std::vec
 
 // A shader's Cg and compiled variants. Kept for the whole run (a few dozen): Renut frees RenderShaders once its
 // pipelines exist (pipeline.cpp, the prebuild's shaders), and the pipelines here keep using the core.
+constexpr uint32_t kNoAlphaTestKey = 0x80000000u;  // pixel shader variant without the alpha test
+std::atomic<uint64_t> g_alphaFuncDraws[9];  // game draws by alpha test function (8: no test in the shader)
+std::atomic<uint64_t> g_fastAlphaDraws{0};  // of them drawn with the variant without the test
+std::atomic<uint64_t> g_smoothedBinds{0};    // point-sampled game textures drawn bilinear
+
 struct ShaderCore {
     bool valid = false;
     bool host = false;
@@ -599,7 +829,13 @@ struct ShaderCore {
             if (v->key == key) return v->failed ? nullptr : v.get();
         auto v = std::make_unique<Variant>();
         v->key = key;
-        const std::string &src = cg;  // BGRA inputs: the g_Bgra uniform (vita_cg.py), so one GXP a shader
+        std::string src = cg;  // BGRA inputs: the g_Bgra uniform (vita_cg.py), so one GXP a shader
+        if (key & kNoAlphaTestKey) {
+            // The alpha test compiled out (drawn when the game's test is "always"): no per-pixel compare chain and
+            // no discard, which on the SGX costs the shader its fast path (measured: the menu's sprite shader 14x).
+            const size_t at = src.find("#define renutAlphaTest(a) {");
+            if (at != std::string::npos) src.replace(at, src.find('\n', at) - at, "#define renutAlphaTest(a)");
+        }
         if (!InitGxm() || !LoadOrCompile(src, stage == 1, hash ^ (uint64_t(key) << 40), v->gxp) ||
             sceGxmShaderPatcherRegisterProgram(g.patcher, reinterpret_cast<const SceGxmProgram *>(v->gxp.data()),
                                                &v->id) < 0) {
@@ -617,6 +853,8 @@ struct ShaderCore {
 std::map<std::pair<uint64_t, uint32_t>, std::unique_ptr<ShaderCore>> g_shaderCores;  // (hash, stage | host << 1)
 
 // Renut's handle: the core it names.
+ShaderCore *g_expFlat = nullptr, *g_expTex = nullptr;  // the experiment's stand-ins
+
 struct GxmShader : RenderShader {
     ShaderCore *core = nullptr;
     void setName(const std::string &) override {}
@@ -780,6 +1018,27 @@ struct GxmTexture : RenderTexture {
     SceGxmSyncObject *sync = nullptr;  // swap-chain images
     uint32_t lastUse = 0;
     bool gpuWritten = false;
+    uint32_t blocksX = 0, blocksY = 0, swzShift = 0;  // compressed: swizzled block grid
+
+    static uint32_t NextPow2(uint32_t v) {
+        uint32_t p = 1;
+        while (p < v) p <<= 1;
+        return p;
+    }
+    static uint32_t Spread(uint32_t v) {  // bits 0..15 to the even bits
+        v &= 0xFFFF;
+        v = (v | (v << 8)) & 0x00FF00FF;
+        v = (v | (v << 4)) & 0x0F0F0F0F;
+        v = (v | (v << 2)) & 0x33333333;
+        return (v | (v << 1)) & 0x55555555;
+    }
+    // Compressed: the bytes of block (bx, by).
+    uint8_t *block(uint32_t bx, uint32_t by) const {
+        const uint32_t mask = (1u << swzShift) - 1;
+        const uint32_t upper = blocksX >= blocksY ? bx >> swzShift : by >> swzShift;
+        const uint32_t i = (upper << (2 * swzShift)) | (Spread(bx & mask) << 1) | Spread(by & mask);
+        return pixels + size_t(i) * info.blockBytes;
+    }
 
     GxmTexture() { g_stats.textures++; }
     explicit GxmTexture(const RenderTextureDesc &d) : desc(d) {
@@ -805,11 +1064,28 @@ struct GxmTexture : RenderTexture {
                 sceGxmDepthStencilSurfaceSetForceStoreMode(&depthSurface, SCE_GXM_DEPTH_STENCIL_FORCE_STORE_ENABLED);
             }
         } else if (info.compressed) {
-            stride = AlignUp((w + 3) / 4, 2) * info.blockBytes;  // 8 texels: 2 blocks
-            height = (h + 3) / 4;
+            // The hardware samples block-compressed (UBC) textures only swizzled: sceGxmTextureInitLinear refuses
+            // them on a real Vita (Vita3K takes them). Stored at the power-of-two size, in 4x4 blocks, Z-order inside
+            // squares of the shorter side, the squares one after another along the longer side (Vita3K's
+            // resolve_z_order_compressed_image is the reference).
+            blocksX = (NextPow2(w) + 3) / 4;
+            blocksY = (NextPow2(h) + 3) / 4;
+            const uint32_t m = std::min(blocksX, blocksY);
+            swzShift = 0;
+            while ((1u << (swzShift + 1)) <= m) swzShift++;
+            stride = blocksX * info.blockBytes;
+            height = blocksY;
             mem = GpuAllocate(stride * height, 256, true);
             pixels = mem.ptr;
-            if (pixels) gxmOk = sceGxmTextureInitLinear(&gxm, pixels, info.texture, w, h, 0) >= 0;
+            if (pixels) {
+                const bool pow2 = (w & (w - 1)) == 0 && (h & (h - 1)) == 0;
+                const int r = pow2 ? sceGxmTextureInitSwizzled(&gxm, pixels, info.texture, w, h, 0)
+                                   : sceGxmTextureInitSwizzledArbitrary(&gxm, pixels, info.texture, w, h, 0);
+                gxmOk = r >= 0;
+                if (!gxmOk)
+                    LogLimited("texinitc", "sceGxmTextureInitSwizzled failed: 0x%08X, %ux%u format %08X", unsigned(r), w, h,
+                               unsigned(info.texture));
+            }
         } else {
             // Render targets: 32-texel rows (the colour surface), sampled as a strided texture; others: 8-texel rows.
             strided = renderTarget;
@@ -1098,6 +1374,8 @@ struct GxmPipeline : RenderPipeline {
     struct Fragment {
         const SceGxmProgram *vertexGxp;
         uint32_t key;
+        int alt = 0;  // 1, 2: the experiment's flat / one-texture stand-in
+        bool noAlpha = false;  // the pixel shader without its alpha test
         SceGxmFragmentProgram *program = nullptr;
     };
     std::deque<Fragment> fragmentPrograms;
@@ -1105,6 +1383,22 @@ struct GxmPipeline : RenderPipeline {
     // Uniform parameters (found once).
     const SceGxmProgramParameter *uScreen0 = nullptr, *uScreen1 = nullptr, *uAlpha = nullptr, *uSt = nullptr,
                                  *uParams = nullptr, *uTexel = nullptr, *uBgra = nullptr;
+    // Pixel shader constants as uniforms of their own (`cu<N>`, vita_cg.py): register N of the constant buffer.
+    std::vector<std::pair<uint16_t, const SceGxmProgramParameter *>> psConsts;
+    // The pixel shader without its alpha test (kNoAlphaTestKey), with its own constants' parameters.
+    const ShaderCore::Variant *psNoAlpha = nullptr;
+    std::vector<std::pair<uint16_t, const SceGxmProgramParameter *>> psConstsNoAlpha;
+    static void FindConsts(const SceGxmProgram *prog, std::vector<std::pair<uint16_t, const SceGxmProgramParameter *>> &out) {
+        out.clear();
+        for (uint32_t i = 0, n = sceGxmProgramGetParameterCount(prog); i < n; ++i) {
+            const SceGxmProgramParameter *prm = sceGxmProgramGetParameter(prog, i);
+            const char *nm = prm ? sceGxmProgramParameterGetName(prm) : nullptr;
+            if (!nm || nm[0] != 'c' || nm[1] != 'u' || nm[2] < '0' || nm[2] > '9') continue;
+            if (sceGxmProgramParameterGetCategory(prm) != SCE_GXM_PARAMETER_CATEGORY_UNIFORM) continue;
+            const int idx = atoi(nm + 2);
+            if (idx >= 0 && idx < 256) out.emplace_back(uint16_t(idx), prm);
+        }
+    }
     std::atomic<bool> resolved{false};
 
     void setName(const std::string &) override {}
@@ -1126,6 +1420,12 @@ struct GxmPipeline : RenderPipeline {
                 uAlpha = sceGxmProgramFindParameterByName(psVariant->program, "g_Alpha");
                 uParams = sceGxmProgramFindParameterByName(psVariant->program, "u_params");
                 uTexel = sceGxmProgramFindParameterByName(psVariant->program, "u_texel");
+                FindConsts(psVariant->program, psConsts);
+                psNoAlpha = nullptr;
+                if (uAlpha && !ps->host && ps->cg.find("renutAlphaTest(") != std::string::npos) {
+                    psNoAlpha = ps->get(kNoAlphaTestKey);  // precompiled at the start (the compiler is gone later)
+                    if (psNoAlpha) FindConsts(psNoAlpha->program, psConstsNoAlpha);
+                }
                 usable = true;
             }
         }
@@ -1206,12 +1506,13 @@ struct GxmPipeline : RenderPipeline {
         return vertexPrograms.back().program ? &vertexPrograms.back() : nullptr;
     }
 
-    SceGxmFragmentProgram *fragmentProgram(const SceGxmProgram *vertexGxp, bool colorTarget, bool depthOnlyMask) {
+    SceGxmFragmentProgram *fragmentProgram(const SceGxmProgram *vertexGxp, bool colorTarget, bool depthOnlyMask,
+                                           int alt = 0, bool noAlpha = false) {
         std::lock_guard<std::recursive_mutex> lock(g_shaderMutex);
         SceGxmBlendInfo bi{};
         uint8_t mask = colorTarget && !depthOnlyMask ? ColorMask(blend.renderTargetWriteMask) : 0;
         bi.colorMask = mask;
-        if (blend.blendEnabled && colorTarget) {
+        if (blend.blendEnabled && colorTarget && g_expMode != kExpNoBlend) {
             bi.colorFunc = BlendFunc(blend.blendOp);
             bi.alphaFunc = BlendFunc(blend.blendOpAlpha);
             bi.colorSrc = BlendFactor(blend.srcBlend);
@@ -1229,15 +1530,26 @@ struct GxmPipeline : RenderPipeline {
         uint32_t key;
         std::memcpy(&key, &bi, 4);
         for (const Fragment &f : fragmentPrograms)
-            if (f.vertexGxp == vertexGxp && f.key == key) return f.program;
-        Fragment f{vertexGxp, key, nullptr};
+            if (f.vertexGxp == vertexGxp && f.key == key && f.alt == alt && f.noAlpha == noAlpha) return f.program;
+        Fragment f{vertexGxp, key, alt, noAlpha, nullptr};
+        const ShaderCore::Variant *fv = noAlpha && psNoAlpha ? psNoAlpha : psVariant;
+        if (alt) {
+            ShaderCore *core = alt == 1 ? g_expFlat : g_expTex;
+            fv = core ? core->get(0) : nullptr;
+            if (!fv) {
+                fragmentPrograms.push_back(f);
+                return nullptr;
+            }
+        }
         const bool plain = !blend.blendEnabled && mask == SCE_GXM_COLOR_MASK_ALL;
         const SceGxmOutputRegisterFormat out = GetFormatInfo(colorFormat).blockBytes == 8
                                                    ? SCE_GXM_OUTPUT_REGISTER_FORMAT_HALF4
                                                    : SCE_GXM_OUTPUT_REGISTER_FORMAT_UCHAR4;
-        const int r = sceGxmShaderPatcherCreateFragmentProgram(g.patcher, psVariant->id, out, SCE_GXM_MULTISAMPLE_NONE,
+        const int r = sceGxmShaderPatcherCreateFragmentProgram(g.patcher, fv->id, out, SCE_GXM_MULTISAMPLE_NONE,
                                                                plain ? nullptr : &bi, vertexGxp, &f.program);
-        if (r < 0) {
+        if (r < 0 && alt) {
+            f.program = nullptr;
+        } else if (r < 0) {
             Log("fragment program for %016llX: sceGxmShaderPatcherCreateFragmentProgram failed 0x%08X",
                 (unsigned long long)ps->hash, unsigned(r));
             f.program = nullptr;
@@ -1269,6 +1581,19 @@ void EndScene() {
     if (!g.inScene) return;
     SceGxmNotification n{g.notif, g.sceneSerial + 1};
     sceGxmEndScene(g.ctx, nullptr, &n);
+    if (g_exp) {
+        const uint32_t i = g_sceneTimesHead.load(std::memory_order_relaxed);
+        SceneTime &st = g_sceneTimes[i % kSceneRing];
+        st.serial = g.sceneSerial + 1;
+        st.draws = uint32_t(g_stats.draws.load()) - g_sceneDrawStart;
+        st.w = g_sceneFramebuffer ? g_sceneFramebuffer->width : 0;
+        st.h = g_sceneFramebuffer ? g_sceneFramebuffer->height : 0;
+        st.swapchain = g_sceneFramebuffer && g_sceneFramebuffer->color && g_sceneFramebuffer->color->swapchain;
+        st.depth = g_sceneFramebuffer && g_sceneFramebuffer->depth;
+        st.doneUs = 0;
+        st.submitUs = sceKernelGetProcessTimeWide();
+        g_sceneTimesHead.store(i + 1, std::memory_order_release);
+    }
     if (g_traceFrames > 0)
         Log("[trace]   end: %llu draws, %llu clears", (unsigned long long)(g_stats.draws.load() - g_traceDraws),
             (unsigned long long)(g_stats.clears.load() - g_traceClears));
@@ -1343,7 +1668,9 @@ struct GxmCommandList : RenderCommandList {
         SceGxmRenderTarget *rt = RenderTargetFor(framebuffer->width, framebuffer->height);
         if (!rt) return false;
         const SceGxmDepthStencilSurface *ds =
-            framebuffer->depth && framebuffer->depth->pixels ? &framebuffer->depth->depthSurface : nullptr;
+            framebuffer->depth && framebuffer->depth->pixels && g_expMode != kExpNoDepth
+                ? &framebuffer->depth->depthSurface
+                : nullptr;
         const int r = sceGxmBeginScene(g.ctx, 0, rt, nullptr, nullptr, c->swapchain ? c->sync : nullptr, cs, ds);
         if (r < 0) {
             LogLimited("beginscene", "sceGxmBeginScene failed: 0x%08X (%ux%u)", unsigned(r), framebuffer->width,
@@ -1352,6 +1679,7 @@ struct GxmCommandList : RenderCommandList {
         }
         g.inScene = true;
         g_sceneFramebuffer = framebuffer;
+        g_sceneDrawStart = uint32_t(g_stats.draws.load());
         if (g_traceFrames > 0) {
             g_traceDraws = g_stats.draws.load();
             g_traceClears = g_stats.clears.load();
@@ -1439,7 +1767,10 @@ struct GxmCommandList : RenderCommandList {
         return textureSet->textures[textureIndex].texture;
     }
 
-    void bindTexture(uint32_t unit, uint32_t textureIndex, uint32_t samplerIndex) {
+    // smooth: the game's draws. It renders at 0.75 of the Xbox's 720p, so its point-sampled textures (the fonts and UI
+    // atlases, drawn texel for pixel on the Xbox) skip and double texels: jagged. Bilinear costs the SGX nothing here
+    // (measured on the console: the point-filtering experiment drew in the same time).
+    void bindTexture(uint32_t unit, uint32_t textureIndex, uint32_t samplerIndex, bool smooth = false) {
         if (!textureSet || textureIndex >= textureSet->textures.size()) {
             LogLimited("bind_idx", "texture slot %u: index %u outside the heap", unit, textureIndex);
             return;
@@ -1489,6 +1820,10 @@ struct GxmCommandList : RenderCommandList {
         if (s) {
             mag = s->desc.magFilter == RenderFilter::NEAREST ? SCE_GXM_TEXTURE_FILTER_POINT : SCE_GXM_TEXTURE_FILTER_LINEAR;
             min = s->desc.minFilter == RenderFilter::NEAREST ? SCE_GXM_TEXTURE_FILTER_POINT : SCE_GXM_TEXTURE_FILTER_LINEAR;
+            if (smooth && (mag == SCE_GXM_TEXTURE_FILTER_POINT || min == SCE_GXM_TEXTURE_FILTER_POINT)) {
+                mag = min = SCE_GXM_TEXTURE_FILTER_LINEAR;
+                g_smoothedBinds++;
+            }
             auto addr = [](RenderTextureAddressMode m) {
                 switch (m) {
                 case RenderTextureAddressMode::WRAP: return SCE_GXM_TEXTURE_ADDR_REPEAT;
@@ -1508,6 +1843,15 @@ struct GxmCommandList : RenderCommandList {
             if (!pow2) u = v = SCE_GXM_TEXTURE_ADDR_CLAMP;
             sceGxmTextureSetMinFilter(&tex, min);
         }
+        if (g_expMode == kExpPoint) {
+            mag = SCE_GXM_TEXTURE_FILTER_POINT;
+            if (!t->strided) sceGxmTextureSetMinFilter(&tex, SCE_GXM_TEXTURE_FILTER_POINT);
+        }
+        if (g_traceFrames > 0)
+            Log("[trace]     tex%u: format %d (gxm %08X) %ux%u %s, %u bytes, filter %d/%d, addr %d/%d%s", unit,
+                int(t->desc.format), unsigned(sceGxmTextureGetFormat(&tex)), t->desc.width, t->desc.height,
+                t->info.compressed ? "swizzled-compressed" : t->strided ? "linear-strided (render target)" : "linear",
+                t->mem.size, int(min), int(mag), int(u), int(v), t->renderTarget ? " RT" : "");
         sceGxmTextureSetMagFilter(&tex, mag);
         sceGxmTextureSetUAddrMode(&tex, u);
         sceGxmTextureSetVAddrMode(&tex, v);
@@ -1535,7 +1879,29 @@ struct GxmCommandList : RenderCommandList {
             return;
         }
         const bool colorTarget = g_sceneFramebuffer->color != nullptr;
-        SceGxmFragmentProgram *fp = p->fragmentProgram(vp->gxp, colorTarget, false);
+        // The alpha test: off ("always", 7) in most of the game's draws; then the shader without it.
+        bool noAlpha = false;
+        if (!(p->ps && p->ps->host)) {
+            const uint8_t *sh = constants(2);
+            uint32_t func = 8;
+            if (p->uAlpha && sh) {
+                std::memcpy(&func, sh + 556, 4);  // AlphaTestFunc
+                if (func > 7) func = 7;
+            }
+            g_alphaFuncDraws[func]++;
+            noAlpha = p->psNoAlpha && func == 7;
+            if (noAlpha) g_fastAlphaDraws++;
+        }
+        SceGxmFragmentProgram *fp = nullptr;
+        if (g_expMode == kExpTex) fp = p->fragmentProgram(vp->gxp, colorTarget, false, 2);
+        if (!fp && (g_expMode == kExpFlat || g_expMode == kExpTex)) fp = p->fragmentProgram(vp->gxp, colorTarget, false, 1);
+        if (!fp) fp = p->fragmentProgram(vp->gxp, colorTarget, false, 0, noAlpha);
+        if (g_traceFrames > 0 && !(p->ps && p->ps->host))
+            Log("[trace]   draw %s/%s: %u verts x%u, blend %d (%d %d op %d), mask %X, viewport %.0f %.0f %.0fx%.0f, "
+                "%u pixel consts, alpha test %d", p->vs ? p->vs->name.c_str() : "?", p->ps ? p->ps->name.c_str() : "?",
+                count, instances, int(p->blend.blendEnabled), int(p->blend.srcBlend), int(p->blend.dstBlend),
+                int(p->blend.blendOp), unsigned(p->blend.renderTargetWriteMask), viewport.x, viewport.y, viewport.width,
+                viewport.height, unsigned(p->psConsts.size()), p->uAlpha ? 1 : 0);
         if (!fp) {
             g_stats.skippedDraws++;
             return;
@@ -1625,16 +1991,27 @@ struct GxmCommandList : RenderCommandList {
                 if (p->uScreen1) SetUniform(buf, p->uScreen1, s1);
                 }
             }
-            if (shared && p->uAlpha) {
+            // One fragment default-uniform buffer a draw: the alpha test and the pixel constants (loaded into
+            // registers once a draw, not read from memory by every fragment).
+            const bool standIn = g_expMode == kExpFlat || g_expMode == kExpTex;  // its own uniforms only
+            // The variant drawn has its own parameters (the one without the alpha test has no g_Alpha).
+            const auto &consts = noAlpha ? p->psConstsNoAlpha : p->psConsts;
+            const bool alphaUniform = shared && p->uAlpha && !noAlpha;
+            if (!standIn && (alphaUniform || (psc && !consts.empty()))) {
                 void *buf = nullptr;
                 sceGxmReserveFragmentDefaultUniformBuffer(g.ctx, &buf);
-                const float a[4] = {float(u32(556)), f32(552), 0.0f, 0.0f};  // AlphaTestFunc 556, AlphaThreshold 552
-                SetUniform(buf, p->uAlpha, a);
+                if (buf && alphaUniform) {
+                    const float a[4] = {float(u32(556)), f32(552), 0.0f, 0.0f};  // AlphaTestFunc 556, AlphaThreshold 552
+                    SetUniform(buf, p->uAlpha, a);
+                }
+                if (buf && psc)
+                    for (const auto &c : consts)
+                        sceGxmSetUniformDataF(buf, c.second, 0, 4, reinterpret_cast<const float *>(psc) + 4 * c.first);
             }
             if (shared) {
                 for (uint32_t slot = 0, mask = p->ps->textureMask; mask; ++slot, mask >>= 1)
                     // The descriptor index carries the render scale code from bit 26 (Renut's kResolutionScaleShift).
-                    if (mask & 1) bindTexture(slot, u32(4 * slot) & ((1u << 26) - 1), u32(384 + 4 * slot));
+                    if (mask & 1) bindTexture(slot, u32(4 * slot) & ((1u << 26) - 1), u32(384 + 4 * slot), true);
             }
         }
 
@@ -1669,6 +2046,11 @@ struct GxmCommandList : RenderCommandList {
             if (!r) return;
             ifmt = SCE_GXM_INDEX_FORMAT_U32;
             indices = r + first;
+        }
+        if (g_expMode == kExpNoDraws) return;
+        if (g_expMode == kExpNoPixels) {
+            sceGxmSetRegionClip(g.ctx, SCE_GXM_REGION_CLIP_ALL, 0, 0, 0, 0);
+            scissorDirty = true;
         }
         int r;
         if (instances > 1)
@@ -1932,8 +2314,15 @@ struct GxmCommandList : RenderCommandList {
                 return;
             }
             waitIdle(t->lastUse);
-            for (uint32_t y = 0; y < rows; ++y)
-                std::memcpy(t->pixels + size_t(dy + y) * t->stride + dx, src + size_t(y) * srcRowBytes, copyBytes);
+            if (t->info.compressed) {
+                const uint32_t bx0 = dstX / block, cols = copyBytes / t->info.blockBytes, bb = t->info.blockBytes;
+                for (uint32_t y = 0; y < rows; ++y)
+                    for (uint32_t x = 0; x < cols; ++x)
+                        std::memcpy(t->block(bx0 + x, dy + y), src + size_t(y) * srcRowBytes + size_t(x) * bb, bb);
+            } else {
+                for (uint32_t y = 0; y < rows; ++y)
+                    std::memcpy(t->pixels + size_t(dy + y) * t->stride + dx, src + size_t(y) * srcRowBytes, copyBytes);
+            }
             t->gpuWritten = false;
             g_stats.cpuCopyBytes += size_t(rows) * copyBytes;
             return;
@@ -1989,6 +2378,15 @@ struct GxmCommandList : RenderCommandList {
         const uint32_t rows = std::min((bottom - top + block - 1) / block, d->height - std::min(d->height, dstY / block));
         const uint32_t bytes = std::min(((right - left + block - 1) / block) * s->info.blockBytes,
                                         d->stride - std::min(d->stride, (dstX / block) * d->info.blockBytes));
+        if (s->info.compressed) {  // swizzled blocks
+            const uint32_t cols = bytes / s->info.blockBytes, sx = left / block, sy = top / block, dx = dstX / block,
+                           dy = dstY / block;
+            for (uint32_t y = 0; y < rows; ++y)
+                for (uint32_t x = 0; x < cols; ++x)
+                    std::memcpy(d->block(dx + x, dy + y), s->block(sx + x, sy + y), s->info.blockBytes);
+            g_stats.cpuCopyBytes += size_t(rows) * bytes;
+            return;
+        }
         for (uint32_t y = 0; y < rows; ++y)
             std::memcpy(d->pixels + size_t(dstY / block + y) * d->stride + (dstX / block) * d->info.blockBytes,
                         s->pixels + size_t(top / block + y) * s->stride + (left / block) * s->info.blockBytes, bytes);
@@ -2078,10 +2476,25 @@ struct GxmSwapChain : RenderSwapChain {
         GxmTexture *t = textures[textureIndex].get();
         DisplayCallbackData data{t->pixels, vsync};
         SceGxmSyncObject *old = last < textures.size() ? textures[last]->sync : t->sync;
+        const uint64_t tq = sceKernelGetProcessTimeWide();
         const int r = sceGxmDisplayQueueAddEntry(old, t->sync, &data);
+        g_presentUs += sceKernelGetProcessTimeWide() - tq;
         if (r < 0) LogLimited("present", "sceGxmDisplayQueueAddEntry failed: 0x%08X", unsigned(r));
         last = textureIndex;
         g_stats.presents++;
+        {
+            const uint64_t now = sceKernelGetProcessTimeWide();
+            static uint64_t prev = 0;
+            if (prev) {
+                const uint64_t dt = now - prev;
+                if (dt > 18000) g_pace.slow++;
+                if (dt > 34000) g_pace.verySlow++;
+                g_pace.worstUs = std::max<uint64_t>(g_pace.worstUs, dt);
+            }
+            prev = now;
+            if (!g_pace.windowStart) g_pace.windowStart = now;
+            g_pace.frames++;
+        }
         if (g_traceFrames > 0 && --g_traceFrames == 0) Log("[trace] done");
         if (g_stats.presents == 4800) {
             g_traceFrames = 2;
@@ -2090,7 +2503,8 @@ struct GxmSwapChain : RenderSwapChain {
         NewFrameRenderTargets();
         TransientNextFrame();
         ProcessDeferred();
-        if (g_stats.presents % 600 == 0) {
+        // A report every 600 presents or 10 s, whichever first (a slow console never reached 600).
+        if (g_pace.frames >= 600 || sceKernelGetProcessTimeWide() - g_pace.windowStart >= 10000000) {
             const struct mallinfo mi = mallinfo();  // newlib heap (_newlib_heap_size_user): headroom for the host side
             Log("[gxm] %llu presents: %llu draws (%llu skipped), %llu scenes, %llu clears, %llu copies (%.1f MB by the CPU), "
                 "%llu GPU waits (%.1f ms), %llu compiles (%llu ms), %llu GXP from the cache, buffers %.1f MB, textures "
@@ -2111,6 +2525,86 @@ struct GxmSwapChain : RenderSwapChain {
                     Log("[mem] free: user %.1f MB, CDRAM %.1f MB, phycont %.1f MB", fm.size_user / 1048576.0,
                         fm.size_cdram / 1048576.0, fm.size_phycont / 1048576.0);
             }
+            {
+                const uint64_t now = sceKernelGetProcessTimeWide();
+                const double secs = (now - g_pace.windowStart) / 1e6;
+                const double n = g_pace.frames ? double(g_pace.frames) : 1.0;
+                static uint64_t lastCopy = 0, lastScenes = 0, lastDraws = 0;
+                Log("[frame] per frame: replay %.1f ms, display queue %.1f ms; GPU waits: resources %.1f ms (%.1f), "
+                    "scratch ring %.1f ms (%.1f), fences %.1f ms (%.1f); %.1f scenes, %.1f draws, CPU copies %.2f MB",
+                    g_replayUs.exchange(0) / 1000.0 / n, g_presentUs.exchange(0) / 1000.0 / n,
+                    g_waitUsBy[kWaitResource].exchange(0) / 1000.0 / n, g_waitsBy[kWaitResource].exchange(0) / n,
+                    g_waitUsBy[kWaitTransient].exchange(0) / 1000.0 / n, g_waitsBy[kWaitTransient].exchange(0) / n,
+                    g_waitUsBy[kWaitFence].exchange(0) / 1000.0 / n, g_waitsBy[kWaitFence].exchange(0) / n,
+                    (g_stats.scenes.load() - lastScenes) / n, (g_stats.draws.load() - lastDraws) / n,
+                    (g_stats.cpuCopyBytes.load() - lastCopy) / 1048576.0 / n);
+                {
+                    uint64_t f[9], total = 0;
+                    for (int i = 0; i < 9; ++i) total += (f[i] = g_alphaFuncDraws[i].exchange(0));
+                    const uint64_t fast = g_fastAlphaDraws.exchange(0);
+                    Log("[alpha] game draws by alpha test: never %llu, < %llu, == %llu, <= %llu, > %llu, != %llu, >= %llu, "
+                        "always %llu, shader without one %llu; %llu of %llu drawn with the test compiled out; %llu "
+                        "point-sampled textures drawn bilinear",
+                        (unsigned long long)f[0], (unsigned long long)f[1], (unsigned long long)f[2],
+                        (unsigned long long)f[3], (unsigned long long)f[4], (unsigned long long)f[5],
+                        (unsigned long long)f[6], (unsigned long long)f[7], (unsigned long long)f[8],
+                        (unsigned long long)fast, (unsigned long long)total,
+                        (unsigned long long)g_smoothedBinds.exchange(0));
+                }
+                lastCopy = g_stats.cpuCopyBytes.load();
+                lastScenes = g_stats.scenes.load();
+                lastDraws = g_stats.draws.load();
+                if (g_exp) {
+                    // GPU time of the window's scenes: completion minus the later of its submission and the previous
+                    // scene's completion (the GPU runs scenes in order).
+                    static uint32_t from = 0;
+                    const uint32_t head = g_sceneTimesHead.load(std::memory_order_acquire);
+                    if (head - from > kSceneRing) from = head - kSceneRing;
+                    uint64_t busy = 0, prevDone = 0;
+                    uint32_t counted = 0;
+                    struct Top { uint64_t us; SceneTime t; } top[4] = {};
+                    for (uint32_t i = from; i != head; ++i) {
+                        const SceneTime t = g_sceneTimes[i % kSceneRing];
+                        if (!t.doneUs) break;
+                        const uint64_t start = std::max(t.submitUs, prevDone);
+                        const uint64_t us = t.doneUs > start ? t.doneUs - start : 0;
+                        prevDone = t.doneUs;
+                        busy += us;
+                        counted++;
+                        for (int k = 0; k < 4; ++k)
+                            if (us > top[k].us) {
+                                for (int m = 3; m > k; --m) top[m] = top[m - 1];
+                                top[k] = {us, t};
+                                break;
+                            }
+                        from = i + 1;
+                    }
+                    char tops[320];
+                    int len = 0;
+                    for (int k = 0; k < 4 && top[k].us; ++k)
+                        len += snprintf(tops + len, sizeof(tops) - len, "%s%.1f ms %ux%u %u draws%s%s", k ? "; " : "",
+                                        top[k].us / 1000.0, top[k].t.w, top[k].t.h, top[k].t.draws,
+                                        top[k].t.swapchain ? " display" : "", top[k].t.depth ? " +depth" : "");
+                    Log("[exp] mode: %s; GPU %.1f ms a frame over %u scenes (%.2f ms a scene); slowest: %s",
+                        kExpNames[g_expMode], busy / 1000.0 / n, counted, counted ? busy / 1000.0 / counted : 0.0,
+                        len ? tops : "-");
+                }
+                Log("[pace] %.1f fps over the last %.1f s; %llu frames over 18 ms, %llu over 34 ms, worst %.1f ms; "
+                    "clocks %d/%d/%d/%d MHz",
+                    secs > 0 ? g_pace.frames / secs : 0.0, secs, (unsigned long long)g_pace.slow,
+                    (unsigned long long)g_pace.verySlow, g_pace.worstUs / 1000.0, rex_vita_live_clock(0),
+                    rex_vita_live_clock(1), rex_vita_live_clock(2), rex_vita_live_clock(3));  // live: the player may change them mid-run
+                g_pace = {};
+                if (g_exp) {
+                    g_expMode = (g_expMode + 1) % kExpModes;
+                    // Second cycle's normal window: dump two frames' draws (shaders, blend, textures).
+                    if (g_expMode == kExpNormal && ++g_expCycles == 1) {
+                        g_traceFrames = 2;
+                        Log("[trace] two frames at present %llu:", (unsigned long long)g_stats.presents.load());
+                    }
+                }
+                g_pace.windowStart = now;
+            }
             if (RexVitaHeapReport) {
                 char report[1024];
                 RexVitaHeapReport(report, sizeof(report), 14);
@@ -2121,6 +2615,7 @@ struct GxmSwapChain : RenderSwapChain {
                 RexVitaThreadReport(report, sizeof(report));
                 Log("[cpu] %s", report);
             }
+            ProfReport();
         }
         return r >= 0;
     }
@@ -2152,15 +2647,17 @@ struct GxmCommandQueue : RenderCommandQueue {
     }
     void executeCommandLists(const RenderCommandList **lists, uint32_t count, RenderCommandSemaphore **, uint32_t,
                              RenderCommandSemaphore **, uint32_t, RenderCommandFence *fence) override {
+        const uint64_t t0 = sceKernelGetProcessTimeWide();
         for (uint32_t i = 0; i < count; ++i)
             if (lists[i]) const_cast<GxmCommandList *>(static_cast<const GxmCommandList *>(lists[i]))->replay();
+        g_replayUs += sceKernelGetProcessTimeWide() - t0;
         if (fence) static_cast<GxmCommandFence *>(fence)->serial = g.inScene ? PendingSerial() : g.sceneSerial;
     }
     void waitForCommandFence(RenderCommandFence *fence) override {
         auto *f = static_cast<GxmCommandFence *>(fence);
         if (!f || !f->serial) return;
         if (g.inScene && f->serial == PendingSerial()) EndScene();
-        WaitSerial(f->serial);
+        WaitSerial(f->serial, kWaitFence);
     }
 };
 
@@ -2230,8 +2727,16 @@ void PrecompileShaders() {
             }));
             ++n;
             if (!handles.back()->core->get(0)) ++failed;
+            // Its variant without the alpha test, while the compiler is loaded.
+            ShaderCore *core = handles.back()->core;
+            if (core->stage == 1 && core->cg.find("renutAlphaTest(") != std::string::npos) {
+                ++n;
+                if (!core->get(kNoAlphaTestKey)) ++failed;
+            }
         }
     }
+    g_expFlat = HostShader("exp_flat_ps")->core;
+    g_expTex = HostShader("exp_tex_ps")->core;
     const bool compiled = g_sharkReady;
     if (g_sharkReady) {
         shark_end();

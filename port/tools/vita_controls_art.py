@@ -68,6 +68,10 @@ def glow(mask, radius, colour, strength=1.0):
     return Image.fromarray(out)
 
 
+# The symbol's size inside the disk, per button (Kenney's symbols differ in how much of their disk they fill).
+SYMBOL_SCALE = {'circle': 1.3, 'square': 1.0}
+
+
 def face_glyph(pack, name, size=42):
     """Dark glossy Vita face button with Kenney's symbol in PlayStation colour, white rim, magenta glow."""
     sym = kenney_symbol(pack, f'PlayStation Series/Vector/playstation_button_{name}.svg')
@@ -76,7 +80,7 @@ def face_glyph(pack, name, size=42):
     s = size / 42
     r = 12.9 * s
     c = size / 2
-    k = (2 * r * {'circle': 0.82, 'square': 1.0}.get(name, 1.08)) / 48  # Kenney's disk is 48 wide; the symbol keeps its place inside it
+    k = (2 * r * SYMBOL_SCALE.get(name, 1.08)) / 48  # Kenney's disk is 48 wide; the symbol keeps its place inside it
     # As the 360 glyphs: a glossy disk in the button colour (light centre, dark rim), the symbol raised in a light
     # tint with a dark drop shadow, a soft top highlight, a thin white rim, a magenta glow.
     rgb = tuple(int(col[i:i + 2], 16) for i in (1, 3, 5))

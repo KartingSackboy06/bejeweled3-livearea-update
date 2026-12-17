@@ -72,7 +72,7 @@ constexpr char kCommId[] = "NPWR93330";
 constexpr char kFallbackTitleId[] = "BJWL00003";
 // Bump when the pack's contents change (rebuilt at the next start). A Vita that registered an older set keeps it: once
 // on hardware, change the communication id instead.
-constexpr char kPackVersion[] = "4";
+constexpr char kPackVersion[] = "5";  // 5: transparent icons
 
 // The game's 20 badges, in its own order (BADGES.TXT thresholds; the profile blob keeps their levels in this order).
 // Two are left out: they are earned with an achievement (Ice Breaker's x5 Column Combo = Cold Feat, Heroes Welcome's
@@ -219,15 +219,15 @@ void blit_scaled(const Rgba& src, Rgba& dst, int x0, int y0, int w, int h) {
   }
 }
 
-// Opaque RGB PNG (alpha composited on black), zlib-compressed.
+// RGBA PNG (straight alpha: transparent where the art is), zlib-compressed.
 std::vector<uint8_t> encode_png(const Rgba& img) {
   std::vector<uint8_t> raw;
-  raw.reserve(size_t(img.h) * (img.w * 3 + 1));
+  raw.reserve(size_t(img.h) * (img.w * 4 + 1));
   for (int y = 0; y < img.h; y++) {
     raw.push_back(0);
     for (int x = 0; x < img.w; x++) {
       const uint8_t* p = &img.px[(y * img.w + x) * 4];
-      for (int c = 0; c < 3; c++) raw.push_back(uint8_t(p[c] * p[3] / 255));
+      for (int c = 0; c < 4; c++) raw.push_back(p[c]);
     }
   }
   uLongf zlen = compressBound(raw.size());
@@ -252,7 +252,7 @@ std::vector<uint8_t> encode_png(const Rgba& img) {
   put_be32(ihdr, img.w);
   put_be32(ihdr + 4, img.h);
   ihdr[8] = 8;   // bit depth
-  ihdr[9] = 2;   // RGB
+  ihdr[9] = 6;   // RGBA
   ihdr[10] = ihdr[11] = ihdr[12] = 0;
   chunk("IHDR", ihdr, 13);
   chunk("IDAT", z.data(), z.size());
@@ -265,8 +265,7 @@ Rgba fit(const Rgba& src, int w, int h) {
   Rgba out;
   out.w = w;
   out.h = h;
-  out.px.assign(size_t(w) * h * 4, 0);
-  for (size_t i = 3; i < out.px.size(); i += 4) out.px[i] = 255;
+  out.px.assign(size_t(w) * h * 4, 0);  // transparent around the picture
   if (!src.w || !src.h) return out;
   float s = std::min(float(w) / src.w, float(h) / src.h);
   int dw = std::max(1, int(src.w * s)), dh = std::max(1, int(src.h * s));
@@ -435,20 +434,28 @@ void draw_over(const Rgba& src, Rgba& dst, int x0, int y0, int w, int h) {
   }
 }
 
-// A badge as the game shows it: the emblem inside its frame, both at the frame's scale, on black.
+// A badge as the game shows it: the emblem inside its frame, both at the frame's scale, on a transparent background.
 Rgba badge_icon(const Rgba& frame, const Rgba& emblem, int size) {
   Rgba out;
   out.w = out.h = size;
   out.px.assign(size_t(size) * size * 4, 0);
-  for (size_t i = 3; i < out.px.size(); i += 4) out.px[i] = 255;
+  // draw_over leaves premultiplied colour over the transparent start; PNG wants straight alpha
+  auto unpremultiply = [](Rgba& img) {
+    for (size_t i = 0; i < img.px.size(); i += 4) {
+      const int a = img.px[i + 3];
+      for (int k = 0; k < 3; k++) img.px[i + k] = a ? uint8_t(std::min(255, img.px[i + k] * 255 / a)) : 0;
+    }
+  };
   if (!frame.w) {
     draw_over(emblem, out, 0, 0, size, size);
+    unpremultiply(out);
     return out;
   }
   const float s = size * 0.96f / std::max(frame.w, frame.h);
   const int ew = int(emblem.w * s), eh = int(emblem.h * s), fw = int(frame.w * s), fh = int(frame.h * s);
   draw_over(emblem, out, (size - ew) / 2, (size - eh) / 2, ew, eh);
   draw_over(frame, out, (size - fw) / 2, (size - fh) / 2, fw, fh);
+  unpremultiply(out);
   return out;
 }
 

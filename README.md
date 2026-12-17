@@ -72,9 +72,10 @@ Working:
 
 In progress or known issues:
 
+- **Performance is the main open problem.** The game runs, but well below 60 fps, and gameplay slows down (see
+  [Performance](#performance)).
 - A few messages that should never appear still mention Xbox LIVE (for example "connection to Xbox LIVE has been
   lost").
-- Performance work at stock clocks is ongoing. Some scenes drop frames.
 - Memory use and long-session stability are still being tested on hardware.
 - The build steps below have not been re-tested from a clean checkout. They may need fixes.
 
@@ -91,6 +92,59 @@ Button mapping:
 | Pause | START |
 | Restart | SELECT |
 | Back | Circle |
+
+## Performance
+
+Measured on a real PS Vita. Vita3K numbers are not meaningful for this port and are not used.
+
+| Scene | Stock clock (333 MHz CPU) | Overclocked (500 MHz CPU) |
+|---|---|---|
+| Main menu | about 10-12 fps | - |
+| Level 1 (with the animated backdrop and particles) | about 7-11 fps | - |
+| Level 2 | - | about 13-23 fps |
+
+The target is a stable 60 fps at stock clocks. The port is not there yet.
+
+**Why it is slow.** All the game's work runs on one thread, on one of the Vita's three CPU cores. That core is
+90-98% busy. About three quarters of its time goes to building each frame on the CPU: the animated backdrop,
+particles and sprites. The rest goes to the game logic. The GPU is mostly idle, waiting for the CPU.
+
+**Game speed.** When the CPU can't keep up, the game slows down instead of skipping logic updates. It runs at most
+2 logic updates per drawn frame. Gameplay can look like slow motion in heavy scenes, but scoring, timers and
+the board stay exactly as on the Xbox 360.
+
+**What has been done so far:**
+
+- Shaders are precompiled for the Vita and loaded from a cache, so there are no compile stalls.
+- The game's memory is mapped into one fixed window, so guest memory accesses are a single lookup.
+- The hottest game functions run as hand-checked native C++ instead of the generic recompiled code.
+- Faster floating-point paths where the result is provably identical.
+- The game thread has a CPU core to itself; audio and the other threads use the other two cores.
+- Being tested: the hottest code linked together, for fewer instruction-cache misses, and the game's small memory
+  copies (6 per sprite) run inline instead of through a full function call.
+
+Gameplay went from under 1 fps in the first hardware builds to the numbers above.
+
+**What is next:** more hand-written native code for the sprite, particle and backdrop routines, which take most of
+the frame time. An optional setting may draw the animated backdrop at a lower rate. The particle effects will stay as
+they are unless there is no other way.
+
+## Progress
+
+| Area | State |
+|---|---|
+| Boot, menus, all game modes | Working |
+| Saves | Working |
+| Audio and music | Working |
+| Trophies (NoTrpDrm) | Working |
+| Local leaderboards | Working |
+| Vita username in place of the Xbox profile | Working |
+| Vita button prompts and controls art | Working |
+| Touch screen | Working |
+| LiveArea art | Working |
+| Performance at stock clocks | In progress (see above) |
+| Long-session stability | Being tested |
+| Xbox LIVE messages | A few left |
 
 ## Requirements
 
@@ -113,8 +167,6 @@ The port is distributed as changes on top of bejeweled3-nx. The `port/` folder c
   files and can't be in the patch.
 - `vita/`: the Vita platform layer, the GXM renderer back end, the toolchain files and the LiveArea assets.
 - `tools/`: setup, asset conversion, controls art, shader packing and test scripts.
-- `PORTING_PLAYBOOK.md`, `OPTIMIZATIONS.md`, `OPTIMIZATION_RULES.md`: notes on how the port was done, what was tried
-  and what worked. They are meant as a base for other ReXGlue-to-Vita ports.
 
 ### Steps
 
@@ -140,6 +192,9 @@ The port is distributed as changes on top of bejeweled3-nx. The `port/` folder c
    for p in port/patches/apply_*.py; do python3 "$p" ~/bj3vita; done
    ```
    The generated code stays in `~/bj3vita/app/generated`. Never publish it.
+
+   Optional: `port/tools/vita_hot_order.py` makes a link order file (`out/vita/hot_order.ld`) from the profiler's
+   `perf.log`, so that the hottest functions are linked together. Without the file the link is unchanged.
 
 4. **Configure and build:**
    ```
