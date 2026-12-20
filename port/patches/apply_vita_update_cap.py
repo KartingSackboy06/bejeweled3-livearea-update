@@ -47,7 +47,7 @@ if MARK in s:
     sys.exit(0)
 s += '''
 ''' + MARK + ''': at most N logic updates between two drawn frames (see the script).
-REXCVAR_DEFINE_INT32(bejeweled3_max_updates_per_draw, 2, "Bejeweled3",
+REXCVAR_DEFINE_INT32(bejeweled3_max_updates_per_draw, 4, "Bejeweled3",  // 2026-12-18: 4 (game speed real time down to 15 fps; was 2 = 30 fps)
                      "Most logic updates the game runs between two drawn frames while it is behind (no update is "
                      "skipped: it runs slower and draws more often). 2 = the Xbox 360's rhythm; 0 = the game's own "
                      "limit (about 10, which made a slow level fall to 1 frame a second)")

@@ -237,11 +237,14 @@ def compose(scene, logo, gem, badge, credit_im, w, h, gate):
     c = scene_fill(scene, w, h, 0.45)
     c.alpha_composite(bottom_shade(w, h, int(h * 0.62), 0.62))
     gx, gy, gw, gh = gate
-    # The gem stands in the gate, its glow reaching past it; the title above it.
+    # The gem stands in the gate, its glow reaching past it; the title BELOW it: the system draws its buttons over
+    # the top of the LiveArea (they hid a title placed there), and style a1's gate is already the lowest centred one.
     g = resize(gem, h=round(gh * 1.06))
     place(c, g, gx + (gw - g.width) // 2, gy + (gh - g.height) // 2 + round(4 * k), (round(10 * k), 0.45, (0, round(6 * k))))
-    lg = resize(logo, w=round(430 * k))
-    place(c, lg, (w - lg.width) // 2, round(8 * k), (round(6 * k), 0.55, (0, round(4 * k))))
+    lg = resize(logo, h=round((h - (gy + gh) - 14 * k) * 0.97))
+    if lg.width > round(400 * k):
+        lg = resize(logo, w=round(400 * k))
+    place(c, lg, (w - lg.width) // 2, gy + gh + round(4 * k), (round(6 * k), 0.55, (0, round(4 * k))))
     m = round(16 * k)
     b = resize(badge, h=round(78 * k))
     place(c, b, m, h - m - b.height, (round(5 * k), 0.6, (0, round(3 * k))))

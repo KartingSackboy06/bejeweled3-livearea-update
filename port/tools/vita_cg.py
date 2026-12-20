@@ -100,7 +100,7 @@ PS_INPUTS = {
 ALLOWED_CALLS = {
     'float2', 'float3', 'float4', 'dot', 'saturate', 'abs', 'frac', 'floor', 'min', 'max', 'clamp', 'sqrt',
     'rsqrt', 'rcp', 'lerp', 'exp2', 'log2', 'pow', 'g_C', 'tex2D', 'step', 'sign', 'trunc', 'ceil', 'cos', 'sin',
-    'normalize', 'length', 'cross', 'fmod', 'max', 'if',
+    'normalize', 'length', 'cross', 'fmod', 'max', 'if', 'float',
 }
 
 
@@ -163,6 +163,29 @@ def main_function(full_text):
     return params, body, tail_defines
 
 
+def ternaries(text):
+    """select(c, a, b) -> ((c) ? (a) : (b)), inside out (predicated instructions, EFFECT_GOLDIFY; 2026-12-20)."""
+    while True:
+        i = text.rfind('select(')
+        if i < 0:
+            return text
+        depth, start, args = 0, i + 7, []
+        for j in range(i + 6, len(text)):
+            c = text[j]
+            if c == '(':
+                depth += 1
+            elif c == ')':
+                depth -= 1
+            if (c == ',' and depth == 1) or (c == ')' and depth == 0):
+                args.append(text[start:j].strip())
+                start = j + 1
+                if depth == 0:
+                    break
+        if len(args) != 3:
+            raise Unsupported('select() with other than three arguments')
+        text = text[:i] + '(({}) ? ({}) : ({}))'.format(*args) + text[j + 1:]
+
+
 def translate(path):
     full = open(path, encoding='utf-8').read()
     name = os.path.basename(path)
@@ -189,7 +212,7 @@ def translate(path):
             continue  # zero-initialised outputs: only written ones are declared
         if re.match(r'^renutVertexRegisters\(', s):
             continue
-        if re.match(r'^(int a0|int aL) = 0;$', s) or s == 'bool p0 = false;' or s == 'float lod = 0.0;':
+        if re.match(r'^(int a0|int aL) = 0;$', s) or s == 'float lod = 0.0;':
             continue
         if s.startswith('CubeMapData '):
             continue
@@ -213,7 +236,9 @@ def translate(path):
         m = re.match(r'^float4 (r\d+) = (i\w+);$', line)
         if m and not any(re.search(r'\b' + m.group(1) + r'\b', other) for other in out[idx + 1:]):
             out[idx] = f'float4 {m.group(1)} = float4(0.0, 0.0, 0.0, 0.0);'
-    text = '\n'.join(out)
+    text = ternaries('\n'.join(out))
+    if len(re.findall(r'\bp0\b', text)) == 1:
+        text = text.replace('bool p0 = false;\n', '')
     if 'ps = 0.0' not in text and re.search(r'\bps\b', text):
         text = 'float ps = 0.0;\n' + text
 
@@ -243,8 +268,8 @@ def translate(path):
             raise Unsupported(f'call {call}()')
     if re.search(r'\buint\b|\bint\b(?!\w)', text):
         raise Unsupported('integer arithmetic')
-    if 'g_Booleans' in text or 'p0' in re.sub(r'bool p0 = false;', '', text):
-        raise Unsupported('booleans / predicates')
+    if 'g_Booleans' in text:
+        raise Unsupported('booleans')
 
     used = set(re.findall(r'\b[io][A-Z]\w*', text))
 

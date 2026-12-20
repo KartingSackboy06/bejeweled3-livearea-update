@@ -49,12 +49,16 @@ GPL-3.0 lets authors require.
 | [NFSMW Recompiled](https://github.com/madelrandel-blip/NFSMW-Recompiled) | madelrandel-blip | GPL-3.0 |
 | [ReXGlue SDK](https://github.com/rexglue/rexglue-sdk) | Tom Clay, with portions from [Xenia](https://xenia.jp) (Ben Vanik and contributors) | BSD-3-Clause |
 | Horizon layer of the SDK and scripts | StevenSND | BSD-3-Clause / GPL-3.0 |
-| [reNut](https://github.com/masterspike52/reNut) | masterspike52 | used with the author's permission, as in upstream |
+| [reNut](https://github.com/masterspike52/reNut) | masterspike52 | no license file; its author allows non-commercial forks that mention the reNut repository (see its README). Used in the version of ChanseyIsTheBest's Switch ports, published under GPL-3.0 with the author's permission |
 | [plume](https://github.com/renderbag/plume) | renderbag and contributors | MIT |
 | [XenosRecomp](https://github.com/hedge-dev/XenosRecomp) | hedge-dev and contributors | MIT |
 | [VitaSDK](https://vitasdk.org) | the VitaSDK contributors | various (toolchain, not bundled) |
-| [kubridge](https://github.com/bythos14/kubridge) | bythos14 | MIT (not bundled) |
-| [Input Prompts](https://kenney.nl/assets/input-prompts) (button symbols used by `port/tools/vita_controls_art.py`) | Kenney | CC0 (not bundled; downloaded by the user) |
+| [kubridge](https://github.com/bythos14/kubridge) | bythos14 | its own terms (a plugin you install yourself, not bundled) |
+| [vitaShaRK](https://github.com/Rinnegatamante/vitaShaRK) | Rinnegatamante | LGPL-3.0 |
+| [SceShaccCgExt](https://github.com/bythos14/SceShaccCgExt) | bythos14 | LGPL-2.1 |
+| [FFmpeg](https://ffmpeg.org) (libavcodec, libavutil) | the FFmpeg developers | LGPL-2.1-or-later |
+| [libmspack](https://www.cabextract.org.uk/libmspack/) | Stuart Caie | LGPL-2.1 |
+| [libxmp](https://github.com/libxmp/libxmp) (plays the game's music) | Claudio Matsuoka, Hipolito Carraro Jr and the libxmp contributors | MIT |
 
 ## Trademarks and game content
 
@@ -65,3 +69,10 @@ affiliated with, endorsed by or sponsored by any of them.
 This repository contains no game code, game data, decrypted executables, code generated from the game, shaders
 compiled from the game, or Sony firmware modules. The GPL-3.0 covers only the code in this repository. The game
 itself is not covered by it and remains the property of its owners; you need your own legally obtained copy.
+
+## License texts
+
+The license texts of all the libraries in the program, among them vitaShaRK (LGPL-3.0), SceShaccCgExt (LGPL-2.1), FFmpeg
+(LGPL-2.1-or-later) and libmspack (LGPL-2.1), are in
+[port/vita/licenses/LICENSES.txt](port/vita/licenses/LICENSES.txt). The same file is in the VPK. The sources are fetched
+by `build.sh`, so you can build the program with your own versions of these libraries.

@@ -3,7 +3,7 @@
 
 Run by the player on their own data (the output is derived game data: never in a repo or the VPK):
 
-  rsb_vita_controls.py main.rsb main_out.rsb --kenney "<unzipped Kenney Input Prompts folder>"
+  rsb_vita_controls.py main.rsb main_out.rsb
 
 What it changes, all in the LoadingThread_720 group:
 - the pixels of IMAGE_XBOXBUTTONS_BEJEWELED3_{A,B,X,Y,LEFT,RIGHT}, IMAGE_XBOXCONTROLLER{ADVANCED,CLASSIC}_LAYOUT
@@ -101,10 +101,10 @@ def main():
     ap = argparse.ArgumentParser()
     ap.add_argument('src')
     ap.add_argument('dst')
-    ap.add_argument('--kenney', required=True, help="the unzipped Kenney 'Input Prompts' folder")
+    ap.add_argument('--buttons', default=os.path.join(os.path.dirname(os.path.abspath(__file__)), '..', 'assets', 'buttons'), help='folder with the six symbols (*.svg)')
     ap.add_argument('--no-anchors', action='store_true', help='keep the label places (testing)')
     args = ap.parse_args()
-    art = vita_controls_art.build(args.kenney, None)
+    art = vita_controls_art.build(args.buttons, None)
     art['IMAGE_XBOXCONTROLLERICON_CLASSIC'] = art['IMAGE_XBOXCONTROLLERICON_ADVANCED']
 
     src = open(args.src, 'rb').read()

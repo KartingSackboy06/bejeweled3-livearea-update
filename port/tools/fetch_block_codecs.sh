@@ -1,8 +1,8 @@
 #!/usr/bin/env bash
 # The SDK's block codecs, which tools/fetch_thirdparty.py does not fetch: LZ4 1.10.0 and ZXC 0.15.0
-# (versions from THIRD_PARTY_NOTICES.md). Run inside WSL.
+# (versions from THIRD_PARTY_NOTICES.md).
 set -euo pipefail
-T="$HOME/bj3vita/sdk/thirdparty"
+T="${BJ3_WORK:-$HOME/bj3vita}/sdk/thirdparty"
 tmp="$(mktemp -d)"; trap 'rm -rf "$tmp"' EXIT
 if [ ! -f "$T/lz4/lz4.c" ]; then
   git clone -q --depth 1 --branch v1.10.0 https://github.com/lz4/lz4 "$tmp/lz4"
