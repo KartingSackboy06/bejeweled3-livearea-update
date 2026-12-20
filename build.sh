@@ -3,22 +3,23 @@
 #
 #   ./build.sh "/path/to/your Bejeweled 3 XBLA package"
 #
-#   ./build.sh --data-only "/path/to/the package"     only the data folder, for a VPK you downloaded (no VitaSDK needed)
+#   ./build.sh --data-only "/path/to/the package"     only the data folder, for a VPK you downloaded (a minute or two, no downloads)
 #
 # The result is in release/:
 #   bejeweled3.vpk   install this on the Vita with VitaShell
 #   bejeweled3/      copy this folder to ux0:data/ (made from your copy of the game: never share it)
 #
 # Needs Linux with git, cmake, ninja, python3 (numpy, Pillow, xxhash, zstandard), clang, zstd, curl, ffmpeg and rsvg-convert.
+# --data-only needs only python3 (numpy, Pillow), ffmpeg and rsvg-convert.
 # VitaSDK is installed to ~/vitasdk if $VITASDK points nowhere. A step that is done is not repeated: after an error, fix the
 # cause and start the script again. BJ3_WORK: the work folder (default: work/ beside this script); JOBS: compile jobs.
 set -euo pipefail
 HERE="$(cd "$(dirname "$0")" && pwd)"
 PORT="$HERE"; [ -d "$HERE/port" ] && PORT="$HERE/port"
-export BJ3_WORK="${BJ3_WORK:-$HERE/work}"
+DATA_ONLY=0; [ "${1:-}" = --data-only ] && { DATA_ONLY=1; shift; }
+export BJ3_WORK="${BJ3_WORK:-$HERE/work}"; [ $DATA_ONLY = 0 ] || BJ3_WORK="$BJ3_WORK.data"
 W="$BJ3_WORK"; OUT="$HERE/release"; LOG="$W.logs"; JOBS="${JOBS:-$(nproc)}"
 UPSTREAM="${BJ3_UPSTREAM:-https://github.com/ChanseyIsTheBest/bejeweled3-nx.git}"; BASE=6d6f3d7
-DATA_ONLY=0; [ "${1:-}" = --data-only ] && { DATA_ONLY=1; shift; }
 PKG="${1:-}"
 say() { printf '\n== %s\n' "$*"; }
 die() { printf '\nSTOP: %s\n' "$*" >&2; exit 1; }
@@ -35,8 +36,10 @@ step() {  # step <name> <what> <command...>: once, with its output in a log file
 
 # --- tools ---------------------------------------------------------------------------------------------------------------
 missing=""
-for t in git cmake ninja python3 clang zstd curl ffmpeg rsvg-convert; do command -v "$t" > /dev/null || missing="$missing $t"; done
-for m in numpy PIL xxhash zstandard; do python3 -c "import $m" 2> /dev/null || missing="$missing python3-$m"; done
+tools="python3 ffmpeg rsvg-convert" modules="numpy PIL"
+[ $DATA_ONLY = 1 ] || { tools="$tools git cmake ninja clang zstd curl"; modules="$modules xxhash zstandard"; }
+for t in $tools; do command -v "$t" > /dev/null || missing="$missing $t"; done
+for m in $modules; do python3 -c "import $m" 2> /dev/null || missing="$missing python3-$m"; done
 [ -z "$missing" ] || die "please install:$missing"
 [ -e "$LOG/game.done" ] || [ -f "$PKG" ] || die "give the path of your Bejeweled 3 XBLA package: ./build.sh \"/path/to/the package\""
 [ -z "$PKG" ] || PKG="$(realpath "$PKG")"
@@ -58,7 +61,7 @@ get_sources() {
   mkdir -p tools/vita && cp -r "$PORT/vita/sce_sys" tools/vita/  # LiveArea pictures
 }
 get_thirdparty() { cd "$W" && again python3 tools/fetch_thirdparty.py && again bash "$PORT/tools/fetch_block_codecs.sh" && again bash "$PORT/tools/fetch_dxc.sh"; }
-get_game() { cd "$W" && python3 tools/stfs_extract.py "$PKG" assets/game_root && [ -f assets/game_root/default.xex ] && [ -f assets/game_root/main.rsb ]; }
+get_game() { mkdir -p "$W/out" && cd "$W" && python3 "$PORT/tools/stfs_extract.py" "$PKG" assets/game_root && [ -f assets/game_root/default.xex ] && [ -f assets/game_root/main.rsb ]; }
 # (from nothing each time: its last passes must not see their own output)
 translate() {
   rm -rf "$W/app/generated"; mkdir -p "$W/app/generated/default"
@@ -86,12 +89,16 @@ patches() {
     local f; for f in "$W"/pgo_vita/*@W@*; do mv "$f" "${f/@W@/${W//\//#}#}"; done  # these names hold the work folder's path
   fi
 }
+if [ $DATA_ONLY = 1 ]; then
+step game "your copy of the game" get_game
+else
 step sources "the sources" get_sources
 step thirdparty "third-party sources" get_thirdparty
 step game "your copy of the game" get_game
 step translate "translating the game's program to C++" translate
 step shaders "the game's shaders" shader_dump
 step patches "the port's changes" patches
+fi
 
 # --- the program ---------------------------------------------------------------------------------------------------------
 configure() {
@@ -115,17 +122,9 @@ textures() { python3 "$PORT/tools/rsb_vita_repack.py" "$G/main.rsb" "$W/out/main
 controls() { python3 "$PORT/tools/rsb_vita_controls.py" "$W/out/main_1.rsb" "$W/out/main_2.rsb" && python3 "$PORT/tools/rsb_vita_strings.py" "$W/out/main_2.rsb"; }
 sounds() { python3 "$PORT/tools/rsb_vita_sounds.py" "$W/out/main_2.rsb" "$D/game_root/main.rsb" "$D/game_root/sounds.bin" --jobs "$JOBS"; }
 movie() { python3 "$PORT/tools/intro_vita.py" "$(find "$G" -iname intro.wmv | head -1)" "$D/game_root/intro_vita.mp4"; }
-shader_pack() {
-  cd "$W"; local x; x="$(find out -type f -name XenosRecomp -perm -u+x | head -1)"
-  if [ -z "$x" ]; then
-    cmake -G Ninja -S app/thirdparty/reblue-XenosRecomp -B out/xenos_recomp -DCMAKE_BUILD_TYPE=Release -DCMAKE_C_COMPILER=clang -DCMAKE_CXX_COMPILER=clang++
-    cmake --build out/xenos_recomp -j "$JOBS"; x="$(find out/xenos_recomp -type f -name XenosRecomp -perm -u+x | head -1)"
-  fi
-  rm -rf out/vita_shaders; mkdir -p out/vita_shaders/hlsl
-  "$x" out/renut_shader_dump out/vita_shaders/hlsl_cache.cpp app/thirdparty/reblue-XenosRecomp/XenosRecomp/shader_common.h out/vita_shaders/hlsl
-  cd out/vita_shaders && python3 "$PORT/tools/vita_cg.py" hlsl_cache.cpp hlsl vita_shaders.pack --cg-dir cg && cp vita_shaders.pack "$D/"
-}
-rest() { cd "$G" && find . -type f ! -name main.rsb ! -iname intro.wmv -exec cp --parents {} "$D/game_root/" \;; }
+# (the game makes most of these shaders itself while it runs: they can't be taken from its program file)
+shader_pack() { cp "$PORT/vita/vita_shaders.pack" "$D/"; }
+rest() { cd "$G" && find . -type f ! -name main.rsb -exec cp --parents {} "$D/game_root/" \;; }
 step textures "textures for the Vita" textures
 step controls "Vita buttons and texts" controls
 step sounds "sounds and music" sounds

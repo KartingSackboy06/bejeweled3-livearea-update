@@ -42,12 +42,19 @@ That would take far more time than adapting an existing, working port.
 
 ## No game files included
 
-This repository contains **no game code or data**. That covers the executable, generated code, textures, sounds and
-compiled shaders. You need your own legally obtained copy of Bejeweled 3 for Xbox 360 (XBLA).
+This repository does **not** contain the game: no executable, no code generated from it, no data files, no textures and
+no sounds. You need your own legally obtained copy of Bejeweled 3 for Xbox 360 (XBLA).
+
+Two small things in it do come from the game:
+
+- the LiveArea pictures (icon and background), which are composed from the game's own art;
+- `port/vita/vita_shaders.pack` (98 KB), a translation of the game's 28 small shaders. The game creates most of them
+  while it runs, so the build script can't get them from its program file.
 
 The VPK contains the program: the port's own code and the game's program, translated to C++ and compiled for the Vita.
-It contains none of the game's files (pictures, sounds, music, texts or the original executable), and it does not run
-without them. The build scripts make those files from your copy. They go into `ux0:data/bejeweled3/` on your Vita.
+Apart from the LiveArea pictures it contains no pictures, sounds, music or data files of the game and not the original
+executable, and it does not run without them. The build scripts make those files from your copy. They go into
+`ux0:data/bejeweled3/` on your Vita.
 
 The program never downloads anything, and neither it nor the build script tells you where to get the game. Please do not
 ask for game files, prebuilt game data or links to them in the issues, and don't post any.
@@ -200,8 +207,9 @@ To play:
 - About 300 MB of free space on `ux0:`.
 - [NoTrpDrm](https://github.com/Rinnegatamante/NoTrpDrm), only for trophies.
 
-To make the game data (and the VPK, if you want to build it yourself): a Linux PC with git, CMake, Ninja, Python 3 (with
-NumPy, Pillow, xxhash and zstandard), clang, zstd, curl, ffmpeg and `rsvg-convert` (from librsvg).
+To make the game data: a Linux PC with Python 3 (with NumPy and Pillow), ffmpeg and `rsvg-convert` (from librsvg).
+
+To build the VPK yourself as well: also git, CMake, Ninja, clang, zstd, curl and the Python modules xxhash and zstandard.
 
 ## Installing
 
@@ -215,14 +223,14 @@ NumPy, Pillow, xxhash and zstandard), clang, zstd, curl, ffmpeg and `rsvg-conver
 
 3. Copy the folder `release/bejeweled3/` to `ux0:data/` on the Vita. Never share it: it is made from your copy of the
    game.
-4. Start the game. The first launch prepares the shaders, which takes about 15 seconds. A screen shows the progress.
+4. Start the game. The first launch prepares the shaders, which takes about 20 seconds. A screen shows the progress.
 
 To get trophies too, see [Trophies](#trophies).
 
 ## Building
 
-You only need this to build the VPK yourself. One command does everything: it downloads the sources, translates your copy of the game, builds the VPK and converts the
-game's data for the Vita.
+You only need this to build the VPK yourself. One command does everything: it downloads the sources, translates your
+copy of the game, builds the VPK and converts the game's data for the Vita.
 
 ```
 git clone <this repository> && cd <the folder>
@@ -262,7 +270,7 @@ Achievements and badges you already earned unlock after that. Installing a new V
   your copy of the game, so it can't be part of the patch above.
 - `codegen.partition.json.zst`: which function goes into which generated file. The changes and the counts below need the
   same layout every time.
-- `vita/`: the LiveArea pictures and the license texts that go into the VPK.
+- `vita/`: the LiveArea pictures and the license texts that go into the VPK, and the translated shaders for the data folder.
 - `thirdparty/libxmp/`: the part of libxmp that plays the music.
 - `assets/buttons/`: the button symbols. They are drawn by `tools/make_button_symbols.py`.
 - `tools/`: set-up, conversion and packing scripts.

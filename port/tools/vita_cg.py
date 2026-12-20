@@ -1,9 +1,13 @@
 #!/usr/bin/env python3
 """bejeweled3-vita (renderer milestone 2): the game's shaders for GXM, as Cg that libshacccg compiles on the console.
 
-    python3 vita_cg.py <shader_cache.cpp> <hlsl dump dir> <out.pack> [--cg-dir DIR]
+    python3 vita_cg.py <shader_cache.cpp> <hlsl dump dir> <out.pack> [--cg-dir DIR] [--extra PACK] [--missing-from DIR]
 
-Inputs, both made on the PC from the user's own copy of the game (never in the repo or the VPK, O4):
+--extra adds the shaders of another pack that this one lacks: the game builds 21 of its shaders itself while it runs, so
+they are not in default.xex (port/vita/vita_shaders.pack has all 28). --missing-from writes only the shaders that have no
+.bin file in DIR.
+
+Inputs, both made on the PC from a copy of the game:
 - shader_cache.cpp: Renut's XenosRecomp cache (the Windows-target one lists every shader); this reads its metadata
   (ShaderCacheEntry rows, vertex inputs, literals), not the DXIL/SPIR-V.
 - the HLSL dump (XENOS_RECOMP_HLSL_DUMP): one vs_/ps_<hash>.hlsl per shader.
@@ -387,12 +391,60 @@ def pack(entries, inputs, literals, layout, shaders):
     return bytes(out)
 
 
+def unpack(path):
+    data = open(path, 'rb').read()
+    magic, version, layout, ne, ni, nl, ns = struct.unpack_from('<4sIIIIII', data, 0)
+    if magic != b'BJ3G' or version != 1:
+        raise SystemExit(f'{path}: not a shader pack')
+    off = 28
+    entries = [list(struct.unpack_from('<Q28I', data, off + 120 * i)) for i in range(ne)]
+    off += 120 * ne
+    inputs = [list(struct.unpack_from('<BBBBBBH', data, off + 8 * i)) for i in range(ni)]
+    off += 8 * ni
+    literals = [list(struct.unpack_from('<5I', data, off + 20 * i)) for i in range(nl)]
+    off += 20 * nl
+    shaders = []
+    for _ in range(ns):
+        h, stage, _flags, tex_mask, input_mask, size = struct.unpack_from('<QIIIII', data, off)
+        shaders.append((h, stage, tex_mask, input_mask, data[off + 28:off + 28 + size].rstrip(b'\0').decode()))
+        off += 28 + size
+    if off != len(data):
+        raise SystemExit(f'{path}: {len(data) - off} bytes too many')
+    return entries, inputs, literals, layout, shaders
+
+
+INPUTS, LITERALS = 24, 26  # an entry's fields: first row, then the number of rows
+
+
+def merge(base, extra, wanted):
+    """base plus those of extra's shaders whose hash is wanted; their inputs and literals go to the end."""
+    entries, inputs, literals, layout, shaders = base
+    if extra[3] != layout:
+        raise SystemExit(f'the extra pack has layout {extra[3]}, this one {layout}')
+    added = set()
+    for e in extra[0]:
+        if not wanted(e[0]):
+            continue
+        e = list(e)
+        e[1:5] = [0, 0, 0, 0]  # DXIL / SPIR-V places: not used on the Vita
+        for field, rows, source in ((INPUTS, inputs, extra[1]), (LITERALS, literals, extra[2])):
+            first, count = e[field], e[field + 1]
+            e[field] = len(rows)
+            rows += source[first:first + count]
+        entries.append(e)
+        added.add(e[0])
+    shaders += [s for s in extra[4] if s[0] in added]
+    return len(added)
+
+
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument('cache')
     ap.add_argument('hlsl_dir')
     ap.add_argument('out')
     ap.add_argument('--cg-dir', help='also write each Cg file here (to read)')
+    ap.add_argument('--extra', help='a pack whose shaders are added when this one lacks them')
+    ap.add_argument('--missing-from', help='keep only the shaders without a container in this folder')
     args = ap.parse_args()
     entries, inputs, literals, layout = parse_cache(args.cache)
     known = {e[0] for e in entries}
@@ -416,13 +468,24 @@ def main():
             os.makedirs(args.cg_dir, exist_ok=True)
             with open(os.path.join(args.cg_dir, name[:-5] + '.cg'), 'w') as f:
                 f.write(src)
+    extra = 0
+    if args.extra:
+        have = {e[0] for e in entries}
+        base = (entries, inputs, literals, layout, shaders)
+        extra = merge(base, unpack(args.extra), lambda h: h not in have)
+        shaders.sort(key=lambda s: (s[1], s[0]))
+    if args.missing_from:
+        stored = {int(n[3:19], 16) for n in os.listdir(args.missing_from) if re.fullmatch(r'[vp]s_[0-9a-f]{16}\.bin', n)}
+        some = ([], [], [], layout, [])
+        merge(some, (entries, inputs, literals, layout, shaders), lambda h: h not in stored)
+        entries, inputs, literals, layout, shaders = some
     data = pack(entries, inputs, literals, layout, shaders)
     with open(args.out, 'wb') as f:
         f.write(data)
     reasons = {}
     for r in skipped.values():
         reasons[r] = reasons.get(r, 0) + 1
-    print(f'{args.out}: {len(entries)} entries, {len(shaders)} shaders translated, {len(skipped)} left out '
+    print(f'{args.out}: {len(entries)} entries, {len(shaders)} shaders translated ({extra} from the extra pack), {len(skipped)} left out '
           f'({", ".join(f"{n} {r}" for r, n in sorted(reasons.items(), key=lambda x: -x[1]))}); {len(data)} bytes')
 
 

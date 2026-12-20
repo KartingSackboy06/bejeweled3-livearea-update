@@ -4,6 +4,7 @@ __pycache__/
 *.rsb
 *.xex
 *.pack
+!/port/vita/vita_shaders.pack
 *.gxp
 /build/
 

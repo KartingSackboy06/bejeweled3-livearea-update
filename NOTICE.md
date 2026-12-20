@@ -66,9 +66,12 @@ Bejeweled and PopCap are trademarks of Electronic Arts Inc. PlayStation and PS V
 Interactive Entertainment Inc. Xbox and Xbox 360 are trademarks of Microsoft Corporation. This project is not
 affiliated with, endorsed by or sponsored by any of them.
 
-This repository contains no game code, game data, decrypted executables, code generated from the game, shaders
-compiled from the game, or Sony firmware modules. The GPL-3.0 covers only the code in this repository. The game
-itself is not covered by it and remains the property of its owners; you need your own legally obtained copy.
+This repository contains no game executable, decrypted or not, no code generated from it, no game data files and no Sony
+firmware modules. Two things in it are derived from the game: the LiveArea pictures in `port/vita/sce_sys/`, composed
+from its art, and `port/vita/vita_shaders.pack`, a translation of the game's 28 small shaders.
+
+The GPL-3.0 covers only the port's code. The game itself and the two things above are not covered by it and remain the
+property of their owners; you need your own legally obtained copy of the game.
 
 ## License texts
 
