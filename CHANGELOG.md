@@ -1,5 +1,39 @@
 # Changelog
 
+## 1.1.0
+
+**New**
+
+- The VPK has the trophy pack in it. With NoTrpDrm, trophies work without copying anything by hand.
+
+**Faster**
+
+- Diamond Mine runs much smoother deep into a game: 24 to 30 fps at depth 20 with the default 30 fps setting, where
+  1.0.0 dropped to 15 or 16.
+  - Ores and crystals: their glow and sparkles are drawn together for all of them instead of one item at a time.
+  - Breaking a rock or lava block throws far fewer rock and gravel pieces (one in eight of the original).
+  - The ground is drawn faster.
+- Butterflies: the particles of each butterfly are recorded once and played back, so new butterflies no longer drop
+  the frame rate.
+- Ice Storm: the "MULTIPLIER" announcement is made once per number and then only recoloured. Before, the game drew it
+  and read it back from the graphics chip many times a second.
+- Time Bomb: fewer smoke puffs from the flying pieces of a bomb gem, so explosions cost much less.
+- The match search skips more boards where no match is possible, and the game's animation curves run as native code.
+  Both were checked against the game's own code: the same results.
+- The game's data file is read ahead in pieces that grow from 512 KB to 2 MB, so the short stops when a mode starts
+  or the level changes are shorter.
+
+**Fixed**
+
+- Diamond Mine: the drills, the depth meter, the time bar and the treasures flying to the bucket move in step with
+  their numbers again when a stage is cleared (+30 s).
+- The green achievement pop-up from the Switch version no longer shows. The Vita's own trophy pop-up stays.
+- Trophies: the "The data is corrupt (NP-10229-4)" message for the trophy data no longer shows when the game starts.
+
+**Known issues**
+
+- Busy moments still drop below the chosen frame rate.
+
 ## 1.0.0
 
 The first release with a ready-made VPK.

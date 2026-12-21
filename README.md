@@ -85,7 +85,7 @@ Working:
 - A small frame rate menu (see [Frame rate menu](#frame-rate-menu)).
 - Local leaderboards, using the game's own leaderboard screens. The Vita system username replaces the Xbox profile.
 - Achievements as Vita trophies. Every tier of every badge (Bronze, Silver, Gold, Platinum) has its own trophy, and there
-  is a platinum trophy. This needs the NoTrpDrm plugin and one manual step, see [Trophies](#trophies).
+  is a platinum trophy. This needs the NoTrpDrm plugin, see [Trophies](#trophies).
 - PS Vita button prompts, and a redrawn controller image on the Controls screen for both control schemes.
 
 While the game loads, the PS button and the quick menu are locked, because leaving at that moment could freeze the
@@ -153,6 +153,7 @@ places:
 | Buried Treasure quest | 28 to 30 |
 | Time Bomb quests | 24 to 29 |
 | Lightning, deep in Blazing Speed | 29 to 30 |
+| Diamond Mine, depth 20 | 24 to 30 |
 
 Single frames can still take longer, for example when many special gems go off at once. The change to the next level can
 stop the picture for about half a second.
@@ -251,16 +252,22 @@ The result is in `release/`:
 
 ### Trophies
 
-Trophies are optional. The trophy pack is made from your copy of the game, so it can't be in the VPK, and the Vita doesn't
-let a game write into its own app folder. That is why you copy it once yourself:
+Trophies need the [NoTrpDrm](https://github.com/Rinnegatamante/NoTrpDrm) plugin. The VPK on the Releases page has the trophy
+pack in it:
 
-1. Install [NoTrpDrm](https://github.com/Rinnegatamante/NoTrpDrm) and restart the Vita.
-2. Start the game and play for about five minutes. The game makes the pack in the background. It is finished when the file
+1. Install NoTrpDrm and restart the Vita.
+2. Start the game and wait on the main menu. The Vita installs the trophies once.
+
+Achievements and badges you already earned unlock after that.
+
+If you build the VPK yourself, the pack is made from your copy of the game, on the Vita:
+
+1. Start the game and play for about five minutes. The game makes the pack in the background. It is finished when the file
    `ux0:data/bejeweled3/trophy/NPWR93330_00/PACK.VER` exists.
-3. Close the game. In VitaShell, copy the folder `ux0:data/bejeweled3/trophy` into `ux0:app/BJWL00003/sce_sys/`.
-4. Start the game again and wait on the main menu. The Vita installs the trophies once.
-
-Achievements and badges you already earned unlock after that. Installing a new VPK removes the copy, so repeat step 3 then.
+2. Copy the folder `ux0:data/bejeweled3/trophy/NPWR93330_00` to the PC and build again with its path:
+   `REXGLUE_VITA_TROPHY_PACK=/path/to/NPWR93330_00 ./build.sh "/path/to/your/Bejeweled 3 XBLA package"`.
+   Or, without building again: close the game and copy the folder `ux0:data/bejeweled3/trophy` into
+   `ux0:app/BJWL00003/sce_sys/` with VitaShell. That copy is removed whenever you install a new VPK.
 
 ### What is in `port/`
 

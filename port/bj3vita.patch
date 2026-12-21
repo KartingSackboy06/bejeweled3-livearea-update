@@ -1,5 +1,5 @@
 diff --git a/app/CMakeLists.txt b/app/CMakeLists.txt
-index 5e9b7b6..f4eb8d5 100644
+index 5e9b7b6..d84f42e 100644
 --- a/app/CMakeLists.txt
 +++ b/app/CMakeLists.txt
 @@ -43,6 +43,13 @@ option(BEJEWELED3_NATIVE_RENDERER "Build the native Vulkan renderer (src/me)" OF
@@ -153,7 +153,7 @@ index 5e9b7b6..f4eb8d5 100644
 +    endif()
 +    set(BEJEWELED3_VITA_SCE_SYS "${CMAKE_CURRENT_SOURCE_DIR}/../tools/vita/sce_sys" CACHE PATH
 +        "LiveArea files of the VPK (port/vita/sce_sys)")
-+    rexglue_vita_add_vpk(bejeweled3 TITLE_ID BJWL00003 NAME "Bejeweled 3" VERSION "01.00"
++    rexglue_vita_add_vpk(bejeweled3 TITLE_ID BJWL00003 NAME "Bejeweled 3" VERSION "01.10"
 +        SCE_SYS "${BEJEWELED3_VITA_SCE_SYS}")
 +    # Fixed settings compiled in (port/vita/bejeweled3_vita_defaults.toml) and the player's default file, as on
 +    # the Switch (src/bejeweled3_app.h BuiltInConfig / DefaultConfigFile).
@@ -829,7 +829,7 @@ index f36eb8a..e29014c 100644
      h ^= p[i];
      h *= 0x100000001B3ull;
 diff --git a/app/src/bejeweled3_frame_hooks.cpp b/app/src/bejeweled3_frame_hooks.cpp
-index 34beba1..759fa25 100644
+index 34beba1..7a4271e 100644
 --- a/app/src/bejeweled3_frame_hooks.cpp
 +++ b/app/src/bejeweled3_frame_hooks.cpp
 @@ -8,13 +8,20 @@
@@ -939,7 +939,7 @@ index 34beba1..759fa25 100644
      bejeweled3::render::OnPresented(frames);  // PC: the docked / handheld test toggles (the native ring calls it there)
      return;
    }
-@@ -229,3 +265,4485 @@ REX_HOOK_RAW(sub_822F5EB0) {  // D3DDevice_Swap
+@@ -229,3 +265,4648 @@ REX_HOOK_RAW(sub_822F5EB0) {  // D3DDevice_Swap
    me::native::SignalGuestProgress();
  #endif
  }
@@ -1653,7 +1653,19 @@ index 34beba1..759fa25 100644
 +  float scale;  // bake resolution relative to the effect's size on the Vita screen (user: gem effects 0.5)
 +  int32_t max_cell;  // largest cell edge in pixels
 +  uint32_t live_mask = 0;  // layers always drawn live
++  // Tinted by emitters 0 and 1 of layer 0 (+104..+116; 829D6EC8 gives both the same colour, the butterflies' gem colour): baked once with
++  // white emitters, each cell drawn with the live emitter colour (additive particles: the sum of tinted particles = the tint x the sum).
++  bool per_colour = false;
++  // Placed by the emitter matrix (+2960..+2992, translation +2968 / +2980; the wrapper 829DC910's update 829D8660 copies the
++  // butterfly's or dug tile's place there, the draw matrix +2924 keeps only the screen scale): baked with that matrix at identity,
++  // each cell drawn at draw matrix x emitter translation.
++  bool at_emitter = false;
++  bool whole = false;  // all baked layers in one bake (one sheet) instead of one per layer
 +};
++// Bake sheets (2026-12-21, c70: a 1152 x 48 sheet drawn a cell a frame showed the sky of the main picture and cost a 700 ms frame): the renderer gives all
++// picture targets of one width class (320/640/960/1280) one host surface. Like the flame sheets (flame_loop_block.cpp) every sheet is exactly 288 x 520
++// (~585 KB) and drawn whole in one go, at most one a frame.
++constexpr int32_t kFxSheetW = 288, kFxSheetH = 520;
 +FxBakeCfg kFxBakeCfg[] = {
 +    // Loops: 36 frames + 4 crossfade frames = 40 cells (20 x 2 at a 64 px cell, inside 1280 x 720).
 +    // Effects on a gem: half the on-screen resolution (user, c18: "not noticeable"); larger effects: on-screen size.
@@ -1667,11 +1679,19 @@ index 34beba1..759fa25 100644
 +    // only; the time gem has no layer 8). Baked per layer, so 9 bakes cover every colour of both gems.
 +    {"PIEFFECT_STARGEM", true, 36, 4, 200, 0.5f, 64, ~0u},
 +    {"PIEFFECT_FIREGEM_HYPERSPACE", false, 50, 0, 0, 1.0f, 128, ~0u},
++    // Butterflies (the user, 2026-12-21: every butterfly costs frame rate): each butterfly's sparkle trail, 100 % additive, moved with the butterfly
++    // by the emitter matrix; recoloured per gem colour (829D6EC8): one white bake, tinted when drawn. Off: nobflybake.txt.
++    // The sparkles move with the butterfly as one cloud instead of trailing behind it. 24 cells of up to 72 px: one sheet for every colour.
++    {"PIEFFECT_BUTTERFLY", true, 20, 4, 200, 0.5f, 72, 0u, true, true},
++    // Buried Treasure: the dust of every uncovered tile (829E7F30, same wrapper as the butterflies; 2 layers, all additive, ~1.1 s,
++    // up to 19 at once). One-shot, 26 frames of 4 ticks, both layers in one sheet. Off: nodigbake.txt.
++    {"PIEFFECT_SANDSTORM_DIG", false, 26, 0, 0, 0.5f, 72, 0u, false, true, true},
 +    {"", true, 36, 4, 200, 1.0f, 128},  // test slot: bejeweled3_fx_bake_test names any PIEFFECT_* to bake as a loop
 +};
 +constexpr int kFxBakeCfgN = int(sizeof(kFxBakeCfg) / sizeof(kFxBakeCfg[0]));
 +// Effects drawn with fewer particles on top of bejeweled3_particle_density (mostly normal-blended, not baked).
 +constexpr std::pair<const char*, uint32_t> kFxThin[] = {{"PIEFFECT_GEM_LANDING_FX", 64},
++    {"PIEFFECT_BUTTERFLY_CREATE", 64},  // a new butterfly's burst (half normal-blended, not baked): half the particles (2026-12-21)
 +    // the Balance quests: the trail from each red or blue gem to its weight, and the weights' fire and ice, with all their particles (2026-12-20)
 +    {"PIEFFECT_FIRE_TRAIL", 256}, {"PIEFFECT_ICE_TRAIL", 256}, {"PIEFFECT_WEIGHT_FIRE", 256}, {"PIEFFECT_WEIGHT_ICE", 256}};
 +uint32_t g_fx_thin_def[sizeof(kFxThin) / sizeof(kFxThin[0])];
@@ -1681,6 +1701,7 @@ index 34beba1..759fa25 100644
 +  int32_t cfg = -1;
 +  uint8_t state = kBakeNone, flag2902 = 0;
 +  float live_scale = 1.0f;  // scale of the live effect that queued the key (effect units -> game pixels)
++  uint32_t var = 0, ecol[8] = {};  // per_colour: hash and the colours of emitters 0 and 1
 +  uint32_t holder = 0, img = 0, dup = 0;
 +  uint32_t proto = 0;  // copy of the live effect that queued the key: its spawn settings (frame rate etc.), not the template's
 +  int32_t done = 0, cols = 0, rows = 0, cell = 0;
@@ -1755,6 +1776,15 @@ index 34beba1..759fa25 100644
 +  FxStoreF(base, e + 2924, s); FxStoreF(base, e + 2928, 0.0f); FxStoreF(base, e + 2932, tx);
 +  FxStoreF(base, e + 2936, 0.0f); FxStoreF(base, e + 2940, s); FxStoreF(base, e + 2944, ty);
 +}
++// Emitters 0 and 1 of layer 0 (layer +4 / +8: 184-byte emitters; 829D6EC8 writes a colour to +104..+116); false if there are fewer than 2.
++bool FxEmitterColours(uint8_t* base, uint32_t fx, uint32_t* out) {
++  const uint32_t layer = BgLoad32(base, fx + 2764);
++  if (!layer) return false;
++  const uint32_t e0 = BgLoad32(base, layer + 4), e1 = BgLoad32(base, layer + 8);
++  if (!e0 || e1 < e0 + 2 * 184) return false;
++  for (uint32_t i = 0; i < 8; ++i) out[i] = BgLoad32(base, e0 + (i >> 2) * 184 + 104 + (i & 3) * 4);
++  return true;
++}
 +uint32_t FxNewCopy(PPCContext& ctx, uint8_t* base, const FxBake& b) {
 +  const uint32_t dup = FxCall(ctx, base, sub_82462580, b.proto ? b.proto : g_fx_bake_tmpl[b.cfg]);
 +  if (!dup) return 0;
@@ -1762,6 +1792,14 @@ index 34beba1..759fa25 100644
 +  for (uint32_t i = 0; i < n; ++i) *::rex::memory::GuestPtr(base, dl + i * 88 + 20) = (b.mask >> i) & 1;
 +  *::rex::memory::GuestPtr(base, dup + 2902) = b.flag2902;
 +  for (int i = 0; i < 4; ++i) BgStore32(base, dup + 2884 + 4 * i, 255);
++  if (kFxBakeCfg[b.cfg].per_colour) {  // white emitters: the colour is put on when drawn
++    uint32_t have[8];
++    const uint32_t layer = BgLoad32(base, dup + 2764), e0 = layer ? BgLoad32(base, layer + 4) : 0;
++    if (FxEmitterColours(base, dup, have))
++      for (uint32_t i = 0; i < 8; ++i) BgStore32(base, e0 + (i >> 2) * 184 + 104 + (i & 3) * 4, 255);
++  }
++  if (kFxBakeCfg[b.cfg].at_emitter)  // emitter matrix to identity: particles are born around the origin
++    for (uint32_t i = 0; i < 9; ++i) FxStoreF(base, dup + 2960 + 4 * i, (i % 4 == 0) ? 1.0f : 0.0f);
 +  return dup;
 +}
 +void FxFreeCopy(PPCContext& ctx, uint8_t* base, uint32_t dup) {
@@ -1776,6 +1814,7 @@ index 34beba1..759fa25 100644
 +  BgStore32(base, frame, ctx.r1.u32);
 +  ctx.r1.u32 = frame;
 +  g_bj3_fx_baking = true;
++  bool fresh = false;  // measuring ended in this call: the sheet waits for the next frame
 +  if (b.state == kBakeQueued) {  // start measuring
 +    b.dup = FxNewCopy(ctx, base, b);
 +    if (!b.dup) { b.state = kBakeFailed; REXLOG_INFO("[fxbake] {} mask {:X}: no copy", c.name, b.mask); }
@@ -1823,15 +1862,17 @@ index 34beba1..759fa25 100644
 +    // All bakes together stay under bejeweled3_fx_bake_budget_mb: render targets count against the renderer's 48 MB
 +    // texture budget, and going over it evicts the game's own textures (c18 test: a 29 MB bake garbled the UI).
 +    b.size = std::clamp(2.0f * g_bj3_fx_reach * 1.1f, 32.0f, 1536.0f);
++    // The largest cell (up to the wanted one) with which all frames fit the 288 x 520 sheet.
 +    b.cell = std::clamp<int32_t>((int32_t(b.size * b.live_scale * 0.75f * c.scale) + 2 + 3) & ~3, 8, c.max_cell);
-+    b.cols = std::min<int32_t>(total, 1280 / b.cell);
++    while (b.cell > 8 && ((total + kFxSheetW / b.cell - 1) / (kFxSheetW / b.cell)) * b.cell > kFxSheetH) b.cell -= 4;
++    b.cols = std::min<int32_t>(total, kFxSheetW / b.cell);
 +    b.rows = (total + b.cols - 1) / b.cols;
-+    if (b.rows * b.cell > 720) {
++    if (b.rows * b.cell > kFxSheetH) {
 +      b.state = kBakeFailed;
-+      REXLOG_INFO("[fxbake] {} mask {:X}: not baked ({} frames do not fit 1280x720)", c.name, b.mask, total);
++      REXLOG_INFO("[fxbake] {} mask {:X}: not baked ({} frames do not fit {}x{})", c.name, b.mask, total, kFxSheetW, kFxSheetH);
 +      break;
 +    }
-+    const uint32_t bytes = uint32_t(b.cols * b.cell) * uint32_t(b.rows * b.cell) * 4u;
++    const uint32_t bytes = uint32_t(kFxSheetW) * uint32_t(kFxSheetH) * 4u;
 +    if (g_fx_bake_bytes + bytes > uint32_t(std::max(0, REXCVAR_GET(bejeweled3_fx_bake_budget_mb))) << 20) {
 +      b.state = kBakeFailed;
 +      REXLOG_INFO("[fxbake] {} mask {:X}: not baked (needs {} KB, {} KB of the bake budget used)", c.name, b.mask,
@@ -1841,27 +1882,32 @@ index 34beba1..759fa25 100644
 +    g_fx_bake_bytes += bytes;
 +    b.holder = FxCall(ctx, base, sub_82316958, 16);
 +    for (int i = 0; i < 4; ++i) BgStore32(base, b.holder + 4 * i, 0);
-+    b.img = FxCall(ctx, base, sub_8243A970, b.holder, uint32_t(b.cols * b.cell), uint32_t(b.rows * b.cell), 0, 0);
++    b.img = FxCall(ctx, base, sub_8243A970, b.holder, uint32_t(kFxSheetW), uint32_t(kFxSheetH), 0, 0);
 +    b.dup = b.img ? FxNewCopy(ctx, base, b) : 0;
 +    if (!b.img || !b.dup) {
 +      b.state = kBakeFailed;
 +      REXLOG_INFO("[fxbake] {} mask {:X}: no render target or copy (img {:08X} copy {:08X})", c.name, b.mask, b.img, b.dup);
 +      break;
 +    }
++    for (int32_t t = 0; t < c.warm_ticks; ++t) FxCall(ctx, base, sub_82467838, b.dup);
++    REXLOG_INFO("[fxbake] {} mask {:X}: {} particles, all additive; reach {:.0f}; live scale {:.2f}; baking {} frames into {}x{} "
++                "(cell {}, {} x {}); bakes hold {} KB", c.name, b.mask, drawn, g_bj3_fx_reach, b.live_scale, total, kFxSheetW, kFxSheetH,
++                b.cell, b.cols, b.rows, g_fx_bake_bytes >> 10);
++    b.done = 0;
++    b.state = kBakeBaking;
++    budget = 0;  // the sheet is drawn whole in the next frame, with nothing else baked in it
++    fresh = true;
++    break;
++  }
++  if (b.state == kBakeBaking && !fresh) {  // the whole sheet in one go: cleared, then every frame
++    budget = 0;
 +    FxGraphicsBegin(ctx, base, g, b.img);
 +    FxCall(ctx, base, sub_82409BB0, g, 0);
 +    FxSetColor(ctx, base, g, col, 0, 0, 0, 255);
-+    FxCall(ctx, base, sub_8240A9D8, g, 0, 0, uint32_t(b.cols * b.cell), uint32_t(b.rows * b.cell));
++    FxCall(ctx, base, sub_8240A9D8, g, 0, 0, uint32_t(kFxSheetW), uint32_t(kFxSheetH));
 +    FxCall(ctx, base, sub_8240F5F0, g);
-+    for (int32_t t = 0; t < c.warm_ticks; ++t) FxCall(ctx, base, sub_82467838, b.dup);
-+    REXLOG_INFO("[fxbake] {} mask {:X}: {} particles, all additive; reach {:.0f}; live scale {:.2f}; baking {} frames into {}x{} "
-+                "(cell {}); bakes hold {} KB", c.name, b.mask, drawn, g_bj3_fx_reach, b.live_scale, total, b.cols * b.cell, b.rows * b.cell,
-+                b.cell, g_fx_bake_bytes >> 10);
-+    b.done = 0;
-+    b.state = kBakeBaking;
 +  }
-+  while (b.state == kBakeBaking && budget > 0) {
-+    --budget;
++  while (b.state == kBakeBaking && !fresh) {
 +    for (int t = 0; t < 4; ++t) FxCall(ctx, base, sub_82467838, b.dup);
 +    const int32_t cx = (b.done % b.cols) * b.cell, cy = (b.done / b.cols) * b.cell;
 +    const int32_t in = b.cell - 2;  // inside the 1 pixel border
@@ -1891,12 +1937,23 @@ index 34beba1..759fa25 100644
 +  const float m00 = FxLoadF(base, live + 2924), m10 = FxLoadF(base, live + 2936);
 +  const float m01 = FxLoadF(base, live + 2928), m11 = FxLoadF(base, live + 2940);
 +  const float sx = std::sqrt(m00 * m00 + m10 * m10), sy = std::sqrt(m01 * m01 + m11 * m11);
-+  const float tx = FxLoadF(base, live + 2932), ty = FxLoadF(base, live + 2944);
-+  const float dw = b.size * sx, dh = b.size * sy;
++  float tx = FxLoadF(base, live + 2932), ty = FxLoadF(base, live + 2944);
++  float es = 1.0f;
++  if (kFxBakeCfg[b.cfg].at_emitter) {  // the cell goes where the emitter matrix puts the particles
++    const float ex = FxLoadF(base, live + 2968), ey = FxLoadF(base, live + 2980);
++    const float e00 = FxLoadF(base, live + 2960), e10 = FxLoadF(base, live + 2972);
++    if (std::isfinite(ex) && std::isfinite(ey)) { tx += m00 * ex + m01 * ey; ty += m10 * ex + m11 * ey; }
++    const float s = std::sqrt(e00 * e00 + e10 * e10);
++    if (std::isfinite(s) && s > 0.01f) es = std::min(s, 4.0f);
++  }
++  const float dw = b.size * sx * es, dh = b.size * sy * es;
 +  const uint32_t col = frame + 448, dst = frame + 416, src = frame + 432;
-+  const uint32_t a = uint32_t(std::clamp(float(int32_t(BgLoad32(base, live + 2896))) * w + 0.5f, 0.0f, 255.0f));
++  uint32_t tint[8] = {255, 255, 255, 255, 255, 255, 255, 255};  // per_colour: the live emitters' colour (the bake has white ones)
++  if (kFxBakeCfg[b.cfg].per_colour && !FxEmitterColours(base, live, tint)) for (uint32_t& t : tint) t = 255;
++  auto ch = [&](uint32_t off, int i) { return std::min<uint32_t>(255u, BgLoad32(base, live + off) * std::min<uint32_t>(tint[i], 255u) / 255u); };
++  const uint32_t a = uint32_t(std::clamp(float(ch(2896, 3)) * w + 0.5f, 0.0f, 255.0f));
 +  if (a == 0) return;
-+  FxSetColor(ctx, base, g, col, BgLoad32(base, live + 2884), BgLoad32(base, live + 2888), BgLoad32(base, live + 2892), a);
++  FxSetColor(ctx, base, g, col, ch(2884, 0), ch(2888, 1), ch(2892, 2), a);
 +  BgStore32(base, dst, uint32_t(int32_t(std::floor(tx - 0.5f * dw + 0.5f))));
 +  BgStore32(base, dst + 4, uint32_t(int32_t(std::floor(ty - 0.5f * dh + 0.5f))));
 +  BgStore32(base, dst + 8, uint32_t(int32_t(dw + 0.5f)));
@@ -1995,20 +2052,31 @@ index 34beba1..759fa25 100644
 +  // refused, lost) are drawn live by hiding the baked ones for that one PIEffect::Draw (it skips layers whose
 +  // visible byte +20 is clear).
 +  const uint64_t lr = ctx.lr;  // PIEffect::Duplicate below and the baked draws change it
++  uint32_t var = 0, ecol[8] = {};
++  if (kFxBakeCfg[cfg].at_emitter && !kFxBakeCfg[cfg].per_colour) {
++    static const bool nodig = [] { std::FILE* f = std::fopen("ux0:data/bejeweled3/nodigbake.txt", "rb"); if (f) std::fclose(f); return f != nullptr; }();
++    if (nodig) { sub_824562B8(ctx, base); return; }
++  }
++  if (kFxBakeCfg[cfg].per_colour) {
++    static const bool nobfly = [] { std::FILE* f = std::fopen("ux0:data/bejeweled3/nobflybake.txt", "rb"); if (f) std::fclose(f); return f != nullptr; }();
++    if (nobfly || !FxEmitterColours(base, live, ecol)) { sub_824562B8(ctx, base); return; }
++  }
 +  const uint32_t mask = FxLayerMask(base, live, def);
 +  FxBake* parts[8];
 +  int32_t n = 0;
 +  uint32_t baked = 0;
 +  for (uint32_t bits = mask & ~kFxBakeCfg[cfg].live_mask; bits && n < 8; bits &= bits - 1) {
-+    const uint32_t bit = bits & (0u - bits);
++    const uint32_t bit = kFxBakeCfg[cfg].whole ? bits : bits & (0u - bits);
++    if (kFxBakeCfg[cfg].whole) bits = 0;  // the loop ends after this one
 +    FxBake* b = nullptr;
 +    for (auto& e : g_fx_bakes)
-+      if (e.state != kBakeNone && e.def == def && e.mask == bit) { b = &e; break; }
++      if (e.state != kBakeNone && e.def == def && e.mask == bit && e.var == var) { b = &e; break; }
 +    if (!b) {
 +      for (auto& e : g_fx_bakes) if (e.state == kBakeNone) { b = &e; break; }
 +      if (!b) continue;
 +      *b = FxBake{};
 +      b->def = def; b->mask = bit; b->cfg = cfg; b->state = kBakeQueued;
++      b->var = var; std::memcpy(b->ecol, ecol, sizeof ecol);
 +      b->flag2902 = *::rex::memory::GuestPtr(base, live + 2902);
 +      const float m00 = FxLoadF(base, live + 2924), m10 = FxLoadF(base, live + 2936);
 +      const float ls = std::sqrt(m00 * m00 + m10 * m10);
@@ -2018,6 +2086,7 @@ index 34beba1..759fa25 100644
 +      b->proto = FxCall(ctx, base, sub_82462580, live);
 +    }
 +    if (b->state == kBakeReady && *::rex::memory::GuestPtr(base, b->img + 8)) { parts[n++] = b; baked |= bit; }
++    if (!bits) break;
 +  }
 +  if (n) FxDrawBaked(ctx, base, parts, n, live, g);
 +  if (mask & ~baked) {
@@ -2878,11 +2947,13 @@ index 34beba1..759fa25 100644
 +}
 +
 +// apply_vita_matchskip_native.py: check mode report (matchcheck.txt)
-+void Bj3MatchSkipReport(uint64_t calls, uint64_t skipped, uint64_t bad, const char* what, uint32_t where, uint32_t want, uint32_t got) {
++void Bj3MatchSkipReport(uint64_t calls, uint64_t skipped, uint64_t by_state, uint64_t bad, const char* what, uint32_t where,
++                        uint32_t want, uint32_t got) {
 +  if (what)
 +    REXLOG_INFO("[matchcheck] MISMATCH #{} at call {}: {} +{}: game {:08X}, expected {:08X}", bad, calls, what, where, want, got);
 +  else
-+    REXLOG_INFO("[matchcheck] {} searches, {} without a possible match, {} wrong", calls, skipped, bad);
++    REXLOG_INFO("[matchcheck] {} searches, {} without a possible match ({} of them by gem state), {} wrong", calls, skipped,
++                by_state, bad);
 +}
 +
 +// apply_vita_menu_idle.py: check mode report (menucheck.txt)
@@ -4415,21 +4486,86 @@ index 34beba1..759fa25 100644
 +}
 +// recover dxt end
 +
-+// apply_vita_ice_banner.py: the announcement's picture 15 times a second
++// apply_vita_ice_banner.py: Ice Storm's "MULTIPLIER 2x" picture (board+16064). The game draws the text into it, reads it back from the GPU and colours
++// every pixel from IMAGE_INFERNO_TEXT_CYCLE (row (y + phase) mod 256, phase = counter +13084 times the constant at 82277B68): ~26 ms of core 0 a time
++// on the Vita (2026-12-21). Baked: the text is drawn once per number with a white cycle (that gives its mask), then coloured here from the mask
++// whenever the phase moves, with the game's own formula. Off (the game's function, 15 times a second): bannerlive.txt; noicebanner.txt = every call.
++#include <rex/ppc/func.h>
 +extern "C" REX_FUNC(__imp__sub_829AC428);
++static uint32_t Bj3VCall(PPCContext& ctx, uint8_t* base, uint32_t obj, uint32_t off) {
++  PPCFunc* f = rex::runtime::ResolveIndirectFunction(BgLoad32(base, BgLoad32(base, obj) + off));
++  ctx.r3.u64 = obj;
++  f(ctx, base);
++  return ctx.r3.u32;
++}
 +REX_HOOK_RAW(sub_829AC428) {
 +  static const bool off = [] { std::FILE* f = std::fopen("ux0:data/bejeweled3/noicebanner.txt", "rb"); if (f) std::fclose(f); return f != nullptr; }();
-+  static uint32_t board = 0, picture = 0, number = 0;
-+  static std::chrono::steady_clock::time_point at;
++  static const bool live = [] { std::FILE* f = std::fopen("ux0:data/bejeweled3/bannerlive.txt", "rb"); if (f) std::fclose(f); return f != nullptr; }();
++  static const bool timed = [] { std::FILE* f = std::fopen("ux0:data/bejeweled3/fxcount.txt", "rb"); if (f) std::fclose(f); return f != nullptr; }();
++  static struct { uint32_t board = 0, picture = 0, number = 0, w = 0, h = 0; int32_t phase = INT32_MIN; std::vector<uint32_t> mask; std::chrono::steady_clock::time_point at; } k;
 +  const uint32_t b = ctx.r3.u32;
-+  if (!off && *::rex::memory::GuestPtr(base, b + 14412)) {
-+    const auto now = std::chrono::steady_clock::now();
-+    if (b == board && picture && BgLoad32(base, b + 16064) == picture && BgLoad32(base, b + 3500) == number && now - at < std::chrono::milliseconds(66)) return;
++  if (off || !*::rex::memory::GuestPtr(base, b + 14412)) { __imp__sub_829AC428(ctx, base); return; }
++  const auto t0 = std::chrono::steady_clock::now();
++  if (live) {
++    if (b == k.board && k.picture && BgLoad32(base, b + 16064) == k.picture && BgLoad32(base, b + 3500) == k.number && t0 - k.at < std::chrono::milliseconds(66)) return;
 +    __imp__sub_829AC428(ctx, base);
-+    board = b; picture = BgLoad32(base, b + 16064); number = BgLoad32(base, b + 3500); at = now;
++    k.board = b; k.picture = BgLoad32(base, b + 16064); k.number = BgLoad32(base, b + 3500); k.at = t0;
 +    return;
 +  }
-+  __imp__sub_829AC428(ctx, base);
++  const PPCContext saved = ctx;
++  const uint32_t cycle = BgLoad32(base, 0x82FAEB2Cu);  // IMAGE_INFERNO_TEXT_CYCLE (1 x 256)
++  if (!cycle) { __imp__sub_829AC428(ctx, base); return; }
++  const uint32_t cbits = Bj3VCall(ctx, base, cycle, 68);  // GetBits: the colours, unpacked once ([recover])
++  const int32_t ch = int32_t(BgLoad32(base, cycle + 48));
++  ctx = saved;
++  if (!cbits || ch <= 0 || ch > 4096) { __imp__sub_829AC428(ctx, base); return; }
++  uint32_t pic = BgLoad32(base, b + 16064);
++  const uint32_t number = BgLoad32(base, b + 3500);
++  bool fresh = false;
++  if (!pic || b != k.board || pic != k.picture || number != k.number || k.mask.empty() || BgLoad32(base, pic + 44) != k.w || BgLoad32(base, pic + 48) != k.h) {
++    // the text once, through a white cycle: every pixel comes out as (alpha, i-1, i-1, i-1) for the text's level i (0 stays 0)
++    std::vector<uint32_t> cycle_was(static_cast<size_t>(ch));
++    for (int32_t i = 0; i < ch; ++i) { cycle_was[size_t(i)] = BgLoad32(base, cbits + 4u * uint32_t(i)); BgStore32(base, cbits + 4u * uint32_t(i), 0xFFFFFFFFu); }
++    __imp__sub_829AC428(ctx, base);
++    for (int32_t i = 0; i < ch; ++i) BgStore32(base, cbits + 4u * uint32_t(i), cycle_was[size_t(i)]);
++    ctx = saved;
++    pic = BgLoad32(base, b + 16064);
++    if (!pic) { k.mask.clear(); return; }
++    k.w = BgLoad32(base, pic + 44); k.h = BgLoad32(base, pic + 48);
++    const uint32_t bits = (k.w && k.h && k.w <= 2048 && k.h <= 1024) ? Bj3VCall(ctx, base, pic, 68) : 0;
++    ctx = saved;
++    k.mask.assign(size_t(k.w) * k.h, 0);
++    if (bits)
++      for (size_t i = 0; i < k.mask.size(); ++i) {
++        const uint32_t v = BgLoad32(base, bits + 4u * uint32_t(i)), l = v & 0xFFu;
++        k.mask[i] = (v & 0xFF000000u) | (l ? l + 1 : 0);
++      }
++    k.board = b; k.picture = pic; k.number = number; k.phase = INT32_MIN; fresh = true;
++    if (timed) REXLOG_INFO("[banner] text {} drawn and kept: {}x{}, {:.1f} ms", number, k.w, k.h, std::chrono::duration<float, std::milli>(std::chrono::steady_clock::now() - t0).count());
++  }
++  double kk;
++  { uint64_t u = (uint64_t(BgLoad32(base, 0x82277B68u)) << 32) | BgLoad32(base, 0x82277B6Cu); std::memcpy(&kk, &u, 8); }
++  const int32_t phase = int32_t(double(int32_t(BgLoad32(base, b + 13084))) * kk);  // fctiwz: toward zero
++  if (phase == k.phase && !fresh) return;
++  const uint32_t bits = Bj3VCall(ctx, base, pic, 68);
++  ctx = saved;
++  if (!bits) return;
++  const uint32_t w = k.w, h = k.h;
++  for (uint32_t y = 0; y < h; ++y) {
++    int32_t r = (int32_t(y) + phase) % ch;
++    if (r < 0) r += ch;
++    const uint32_t c = BgLoad32(base, cbits + 4u * uint32_t(r));
++    const uint32_t cr = (c >> 16) & 0xFFu, cg = (c >> 8) & 0xFFu, cb = c & 0xFFu;
++    const uint32_t* m = &k.mask[size_t(y) * w];
++    for (uint32_t x = 0; x < w; ++x) {
++      const uint32_t v = m[x], i = v & 0xFFu;
++      BgStore32(base, bits + 4u * (y * w + x), (v & 0xFF000000u) | ((cr * i) >> 8) << 16 | ((cg * i) >> 8) << 8 | ((cb * i) >> 8));
++    }
++  }
++  Bj3VCall(ctx, base, pic, 44);  // BitsChanged: the picture is sent again
++  ctx = saved;
++  k.phase = phase;
++  if (timed) REXLOG_INFO("[banner] paint {:.1f} ms (phase {}, number {})", std::chrono::duration<float, std::milli>(std::chrono::steady_clock::now() - t0).count(), phase, number);
 +}
 +
 +
@@ -5325,6 +5461,10 @@ index 34beba1..759fa25 100644
 +  if (((k.shown + k.live) & 1023) == 1023) REXLOG_INFO("[layer] slot {}: {} frames from the picture, renewed {} times, {} drawn as ever", slot, k.shown, k.made, k.live);
 +  if (!still && slot == 1) RlReset();
 +  if (!still || sw < 320 || sw > 2048 || h < 200 || h > 1200) { ++k.live; return false; }
++  // Diamond Mine (the user, 2026-12-21): the drills, the time bar and the treasures on their way to the bucket move every frame, in step with the
++  // numbers drawn over them: the frame is drawn as ever while the mine scrolls (a stage cleared, +30 s) or treasures fly. Off: nomineliv.txt.
++  static const bool mine_live = [] { std::FILE* f = std::fopen("ux0:data/bejeweled3/nomineliv.txt", "rb"); if (f) std::fclose(f); return f == nullptr; }();
++  if (slot == 0 && mine_live && (Bj3MineMoves() || BgLoad32(base, ctx.r3.u32 + 1548) != BgLoad32(base, ctx.r3.u32 + 1552))) { ++k.live; return false; }
 +  const PPCContext saved = ctx;
 +  const uint32_t sp = ctx.r1.u32, frame = sp - 704, gl = frame + 128, colour = frame + 600;
 +  BgStore32(base, frame, sp);
@@ -5425,6 +5565,29 @@ index 34beba1..759fa25 100644
 +  ctx = saved;
 +}
 +// layers end
++
++// apply_vita_puff_thin.py: Time Bomb's smoke puffs, only bejeweled3_smoke_density % of them live on (the others dead at once). Off: nosmokethin.txt.
++REXCVAR_DEFINE_INT32(bejeweled3_smoke_density, 50, "Bejeweled3",
++                     "Smoke puffs behind the pieces of a bomb gem that are kept, in percent (the others are taken out at once; 100 = all)");
++void Bj3PuffThin(uint8_t* base, uint32_t puff) {
++  static const bool off = [] { std::FILE* f = std::fopen("ux0:data/bejeweled3/nosmokethin.txt", "rb"); if (f) std::fclose(f); return f != nullptr; }();
++  static const uint32_t keep = uint32_t(std::clamp<int32_t>(REXCVAR_GET(bejeweled3_smoke_density), 1, 100));
++  static uint32_t acc = 0;
++  if (off || keep >= 100 || !puff) return;
++  acc += keep;
++  if (acc >= 100) { acc -= 100; return; }  // kept
++  *::rex::memory::GuestPtr(base, puff + 448) = 1;
++}
++
++// apply_vita_ore_batch.py: counts
++void Bj3OreBatchReport(uint64_t flushes, uint64_t items, uint64_t layers, uint64_t sparkles) {
++  REXLOG_INFO("[orebatch] {} batches: {} items, {} layers, {} sparkles", flushes, items, layers, sparkles);
++}
++
++// apply_vita_mine_ground.py: the ground's fast pictures (2026-12-21)
++void Bj3GroundFastReport(uint64_t fast, uint64_t slow, uint64_t checked, uint64_t bad) {
++  REXLOG_INFO("[ground] {} pictures straight to the vertex builder, {} by DrawImage; {} compared, {} wrong", fast, slow, checked, bad);
++}
 diff --git a/app/src/bejeweled3_input_script.cpp b/app/src/bejeweled3_input_script.cpp
 index af76347..77d2687 100644
 --- a/app/src/bejeweled3_input_script.cpp
@@ -16535,10 +16698,10 @@ index 19f2ed0..e76ddd1 100644
          rexglue_switch_configure_target(${target_name} ${ARGN})
 diff --git a/sdk/cmake/rexglue_vita.cmake b/sdk/cmake/rexglue_vita.cmake
 new file mode 100644
-index 0000000..0feeaae
+index 0000000..5927d15
 --- /dev/null
 +++ b/sdk/cmake/rexglue_vita.cmake
-@@ -0,0 +1,102 @@
+@@ -0,0 +1,115 @@
 +#==========================================================
 +# rexglue_vita.cmake - PS Vita (VitaSDK)
 +#
@@ -16630,6 +16793,19 @@ index 0000000..0feeaae
 +                list(APPEND _files FILE "${ARG_SCE_SYS}/${_f}" "sce_sys/${_f}")
 +            endif()
 +        endforeach()
++    endif()
++    # bj3-vita (2026-12-21): the trophy pack ships in the package (the user: other ports ship theirs with the games' art), so VitaShell
++    # installs it with the app and no copy by hand is needed. Made once by trophies_vita.cpp on a console (ux0:data/bejeweled3/trophy);
++    # kept outside the repository (it holds the game's art). Without it the package is built as before.
++    if(DEFINED ENV{REXGLUE_VITA_TROPHY_PACK})  # build.sh: the folder copied from the Vita
++        set(REXGLUE_VITA_TROPHY_PACK "$ENV{REXGLUE_VITA_TROPHY_PACK}" CACHE PATH "" FORCE)
++    endif()
++    set(REXGLUE_VITA_TROPHY_PACK "$ENV{HOME}/bj3_tools/trophy_pack/NPWR93330_00" CACHE PATH "folder with TROPHY.TRP and PACK.VER (folder name = communication id)")
++    if(EXISTS "${REXGLUE_VITA_TROPHY_PACK}/TROPHY.TRP" AND EXISTS "${REXGLUE_VITA_TROPHY_PACK}/PACK.VER")
++        get_filename_component(_trophy_set "${REXGLUE_VITA_TROPHY_PACK}" NAME)
++        list(APPEND _files FILE "${REXGLUE_VITA_TROPHY_PACK}/TROPHY.TRP" "sce_sys/trophy/${_trophy_set}/TROPHY.TRP"
++                           FILE "${REXGLUE_VITA_TROPHY_PACK}/PACK.VER" "sce_sys/trophy/${_trophy_set}/PACK.VER")
++        message(STATUS "Trophy pack in the package: ${REXGLUE_VITA_TROPHY_PACK}")
 +    endif()
 +    if(EXISTS "${ARG_SCE_SYS}/../licenses/LICENSES.txt")  # apply_vita_licenses.py
 +        list(APPEND _files FILE "${ARG_SCE_SYS}/../licenses/LICENSES.txt" "LICENSES.txt")
@@ -17996,15 +18172,17 @@ index 0000000..6188344
 +}  // namespace bj3_kept
 diff --git a/sdk/src/core/bj3_readahead.h b/sdk/src/core/bj3_readahead.h
 new file mode 100644
-index 0000000..ec6d4b4
+index 0000000..6a8cd24
 --- /dev/null
 +++ b/sdk/src/core/bj3_readahead.h
-@@ -0,0 +1,75 @@
+@@ -0,0 +1,85 @@
 +// bejeweled3-vita (apply_vita_menus.py): read-ahead for the game's big data file. Off: ux0:data/bejeweled3/noreadahead.txt.
-+// The game loads main.rsb in 256 KB calls; a call that follows a pause costs a fixed ~120-150 ms on the Vita's card, whatever
-+// its size. Two calls in a row make the next one fetch 2 MB; the calls inside it are answered from memory.
++// The game loads main.rsb in calls of up to 256 KB; each costs ~20-30 ms on the Vita's card plus ~12 MB/s. Two calls in a row
++// make the next one fetch 512 KB ahead, and while the calls stay in order each fetch doubles, up to 2 MB; the calls inside it are
++// answered from memory. (2026-12-21: always 2 MB cost ~133 ms where the game asked for 24-262 KB, at mode starts and level changes.)
 +// One buffer for the whole process, for files of 8 MB or more only (never the save files), thrown away on any write.
 +#pragma once
++#include <algorithm>
 +#include <cstddef>
 +#include <cstdint>
 +#include <cstdio>
@@ -18013,7 +18191,7 @@ index 0000000..ec6d4b4
 +#include <mutex>
 +
 +namespace bj3_readahead {
-+constexpr size_t kSize = size_t(2) << 20, kMaxCall = size_t(512) << 10, kMinFile = size_t(8) << 20;
++constexpr size_t kSize = size_t(2) << 20, kMaxCall = size_t(512) << 10, kMinFile = size_t(8) << 20, kFirst = size_t(512) << 10;
 +struct State {
 +  std::mutex lock;
 +  std::unique_ptr<uint8_t[]> data;
@@ -18046,6 +18224,7 @@ index 0000000..ec6d4b4
 +struct Handle {
 +  std::mutex lock;
 +  uint64_t next = ~uint64_t(0);  // where the last call ended
++  size_t want = kFirst;  // the next fetch; grows while the calls stay in order
 +  template <class Load>
 +  bool Read(uint64_t file_size, uint64_t offset, void* out, size_t bytes, Load&& load) {
 +    if (file_size < kMinFile || !bytes || !On()) return false;
@@ -18054,6 +18233,7 @@ index 0000000..ec6d4b4
 +      std::lock_guard<std::mutex> hold(lock);
 +      follows = offset == next;
 +      next = offset + bytes;
++      if (!follows) want = kFirst;
 +    }
 +    if (bytes > kMaxCall || offset + bytes > file_size) return false;
 +    State& s = S();
@@ -18063,7 +18243,13 @@ index 0000000..ec6d4b4
 +      if (!s.data) s.data.reset(new (std::nothrow) uint8_t[kSize]);
 +      if (!s.data) return false;
 +      s.owner = nullptr;
-+      const long long got = load(offset, s.data.get(), kSize);
++      size_t fetch;
++      {
++        std::lock_guard<std::mutex> hold_want(lock);
++        fetch = std::min(kSize, std::max(want, bytes));
++        want = std::min(kSize, want * 2);
++      }
++      const long long got = load(offset, s.data.get(), size_t(std::min<uint64_t>(fetch, file_size - offset)));
 +      if (got < (long long)(bytes)) return false;
 +      s.owner = this;
 +      s.at = offset;
@@ -23890,6 +24076,26 @@ index 566dde9..9459a07 100644
 +#endif
  
    ImGuiIO& io = ImGui::GetIO();
+ 
+diff --git a/sdk/src/ui/rex_app.cpp b/sdk/src/ui/rex_app.cpp
+index d3b2e7b..21f12c9 100644
+--- a/sdk/src/ui/rex_app.cpp
++++ b/sdk/src/ui/rex_app.cpp
+@@ -507,6 +507,7 @@ void ReXApp::LaunchModule() {
+      * session. By creating it only when the first event arrives, the game presents every frame it
+      * renders.
+      */
++#if !defined(__vita__)  // bj3-vita (2026-12-21): the system's trophy pop-up replaces the green toast (the user: remove it)
+     if (achievement_notification_listener_ == 0 && runtime_ && runtime_->kernel_state()) {
+       achievement_notification_listener_ = achievements().RegisterNotificationCallback(
+           [this](const rex::system::AchievementEvent& event) {
+@@ -522,6 +523,7 @@ void ReXApp::LaunchModule() {
+             });
+           });
+     }
++#endif
+ 
+     OnPreLaunchModule();
  
 diff --git a/sdk/src/ui/window_sdl.cpp b/sdk/src/ui/window_sdl.cpp
 index 81534eb..15f5eaa 100644
@@ -30785,10 +30991,10 @@ index 0000000..3602121
 +set(CMAKE_FIND_ROOT_PATH_MODE_PACKAGE ONLY)
 diff --git a/tools/vita/hooked_functions.txt b/tools/vita/hooked_functions.txt
 new file mode 100644
-index 0000000..4d3420f
+index 0000000..9d7fd16
 --- /dev/null
 +++ b/tools/vita/hooked_functions.txt
-@@ -0,0 +1,3634 @@
+@@ -0,0 +1,3640 @@
 +sub_82000000
 +sub_82000618
 +sub_82000A10
@@ -34423,6 +34629,12 @@ index 0000000..4d3420f
 +sub_82FAC7C0
 +sub_82FADD20
 +sub_82FADDE8
++sub_82316FF8
++sub_823F9038
++sub_8254EFD0
++sub_828115C0
++sub_8296D990
++sub_829AC428
 diff --git a/tools/vita/o1heap_layout_test.c b/tools/vita/o1heap_layout_test.c
 new file mode 100644
 index 0000000..b3eb86a

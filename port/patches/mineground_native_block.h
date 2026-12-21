@@ -3,10 +3,15 @@
 // The game saves and restores the drawing state and works every position and colour out again for each cell, and its edges change the picture after every
 // draw. Here the state is set once, a row's colour is worked out once, and the edges go out picture by picture: the same pictures at the same places, all the
 // tinted ones of a pass before the plain ones. The fade at the start and end of a game stays the game's. Off: ux0:data/bejeweled3/nomineground.txt.
+// 2026-12-21: a run of the same picture (only colours change in between, and a colour only goes into the vertices): the first one by the
+// game's Graphics::DrawImage, the others straight to its vertex builder (plain::Verts: the same tiles, vertices and batch), without the
+// device state calls the first one has just made (ready check, image data, draw mode, filter). Off: nogroundfast.txt. Check:
+// groundcheck.txt (every 5th such picture is drawn again by the game's path in the same place of the batch, and the bytes compared).
 #pragma once
 #include <cstdint>
 #include <cstdio>
 #include <cstring>
+#include "bj3_plainblit_native.h"
 
 REX_EXTERN(sub_829E7728);  // the colour of a row
 REX_EXTERN(sub_8240D810);  // Graphics::DrawImage(image, x, y)
@@ -17,7 +22,13 @@ REX_EXTERN(sub_8240F248);  // Graphics::PopState
 REX_EXTERN(sub_8240B280);  // Graphics::SetClipRect
 REX_EXTERN(sub_8240B200);  // Graphics::ClearClipRect
 
+void Bj3GroundFastReport(uint64_t fast, uint64_t slow, uint64_t checked, uint64_t bad);  // bejeweled3_frame_hooks.cpp
+
 namespace bejeweled3::mineground {
+inline uint64_t s_fast = 0, s_slow = 0, s_tries = 0, s_checked = 0, s_bad = 0;
+inline bool Exists(const char* p) { std::FILE* f = std::fopen(p, "rb"); if (f) std::fclose(f); return f != nullptr; }
+inline bool FastOn() { static const bool on = !Exists("ux0:data/bejeweled3/nogroundfast.txt"); return on; }
+inline bool CheckOn() { static const bool on = Exists("ux0:data/bejeweled3/groundcheck.txt"); return on; }
 inline bool On() {
   static const bool on = [] { std::FILE* f = std::fopen("ux0:data/bejeweled3/nomineground.txt", "rb"); if (f) std::fclose(f); return f == nullptr; }();
   return on;
@@ -90,14 +101,70 @@ inline bool Ground(PPCContext& ctx, uint8_t* base, uint32_t mine, uint32_t g, ui
     }
     return c;
   };
-  auto draw = [&](uint32_t img, float x, float y) {
-    ctx.r3.u64 = g, ctx.r4.u64 = img, ctx.r5.s64 = place(x), ctx.r6.s64 = place(y), ctx.lr = 0x829E8B24u;
+  auto slow = [&](uint32_t img, int32_t px, int32_t py) {
+    ctx.r3.u64 = g, ctx.r4.u64 = img, ctx.r5.s64 = px, ctx.r6.s64 = py, ctx.lr = 0x829E8B24u;
     sub_8240D810(ctx, base);
+  };
+  // The fast way needs what sub_8240D810 -> sub_82567548 -> sub_82567320 does there to be the plain native's own path (plainblit_native_block.h).
+  const uint32_t dst = REX_LOAD_U32(g + 112);
+  const bool fastable = FastOn() && plain::On() && blit::LF(base, g + 16) == 1.0f && blit::LF(base, g + 20) == 1.0f &&
+                        REX_LOAD_U32(REX_LOAD_U32(dst) + 52) == 0x82567548u;
+  uint32_t ready = 0, src = 0;  // the picture whose device state the last draw set (0: none), its texture source
+  auto draw = [&](uint32_t img, float x, float y) {
+    const int32_t px = place(x), py = place(y);
+    // sub_8240D810's unscaled path: the place, the clip (822DAE88), then the device call vt+16 (none when plain skips it too)
+    const bool same = fastable && img && img == ready && REX_LOAD_U32(dst + 68) == REX_LOAD_U32(dst + 72) &&
+                      REX_LOAD_U32(REX_LOAD_U32(dst) + 16) == 0x8255F700u && REX_LOAD_U32(g + 116) == REX_LOAD_U32(dst + 120);
+    if (!same) {
+      ready = 0;
+      const uint32_t before = REX_LOAD_U32(dst + 88);
+      slow(img, px, py);
+      uint32_t data = 0;
+      // the picture's state is set when its vertices went into the batch by plain's path
+      if (fastable && img && REX_LOAD_U32(dst + 88) != before && REX_LOAD_U32(dst + 68) == REX_LOAD_U32(dst + 72) &&
+          blit::FastData(base, dst, img, &data))
+        ready = img, src = REX_LOAD_U32(data + 8);
+      ++s_slow;
+      return;
+    }
+    const int32_t x0 = plain::Trunc(blit::LF(base, g + 8)) + px, y0 = plain::Trunc(blit::LF(base, g + 12)) + py;
+    const int32_t w = int32_t(REX_LOAD_U32(img + 44)), h = int32_t(REX_LOAD_U32(img + 48));
+    int32_t c[4];
+    plain::LoadRect(base, g + 32, c);
+    const int32_t l = x0 > c[0] ? x0 : c[0], t = y0 > c[1] ? y0 : c[1];
+    const int32_t r = x0 + w < c[0] + c[2] ? x0 + w : c[0] + c[2];
+    const int32_t b = y0 + h < c[1] + c[3] ? y0 + h : c[1] + c[3];
+    if (r - l <= 0 || b - t <= 0) return;
+    const int32_t rc[4] = {l - x0, t - y0, r - l, b - t};
+    // sub_8240BB08: the colour to draw with
+    const uint32_t stk0 = REX_LOAD_U32(g + 48), stk1 = REX_LOAD_U32(g + 52);
+    const bool pushed = (int32_t(stk1 - stk0) >> 4) != 0, colorize = REX_LOAD_U8(g + 104) != 0;
+    const uint32_t colp = pushed ? (colorize ? g + 64 : stk1 - 16) : (colorize ? g + 80 : 0x82AD3C1Cu);
+    const uint32_t color = (REX_LOAD_U32(colp + 12) << 24) | (uint32_t(REX_LOAD_U8(colp + 3)) << 16) |
+                           (uint32_t(REX_LOAD_U8(colp + 7)) << 8) | REX_LOAD_U8(colp + 11);
+    const uint32_t n0 = REX_LOAD_U32(dst + 88);
+    const bool check = CheckOn() && ++s_tries % 5 == 0 && n0 + 48 < REX_LOAD_U32(dst + 92);
+    plain::Verts(ctx, base, src, dst, img, float(l), float(t), rc, color);
+    ++s_fast;
+    if (check) {  // the game's path again over the same place of the batch: the same bytes?
+      const uint32_t n1 = REX_LOAD_U32(dst + 88), at = REX_LOAD_U32(dst + 84) + 32 * n0, bytes = 32 * (n1 - n0);
+      static uint8_t mine[32 * 48];
+      if (n1 > n0 && bytes <= sizeof mine) {
+        ++s_checked;
+        std::memcpy(mine, REX_RAW_ADDR(at), bytes);
+        REX_STORE_U32(dst + 88, n0);
+        slow(img, px, py);
+        if (REX_LOAD_U32(dst + 88) != n1 || std::memcmp(mine, REX_RAW_ADDR(at), bytes) != 0) {
+          if (++s_bad <= 8) Bj3GroundFastReport(s_fast, s_slow, s_checked, s_bad);
+        }
+      }
+    }
   };
   // every picture's place is given from the place of picture 2084
   const uint32_t from = REX_LOAD_U32(kOffsets + 4 * 2084);
   // the clip is set from outside this shift, as the game does
   auto enter = [&] {
+    ready = 0;
     ctx.r3.u64 = g, ctx.lr = 0x829E8914u;
     sub_8240F188(ctx, base);
     ctx.r3.u64 = g;
@@ -106,6 +173,7 @@ inline bool Ground(PPCContext& ctx, uint8_t* base, uint32_t mine, uint32_t g, ui
     sub_82409EC8(ctx, base);
   };
   auto leave = [&] {
+    ready = 0;
     ctx.r3.u64 = g, ctx.lr = 0x829E92D4u;
     sub_8240F248(ctx, base);
     now[0] = ~0u;  // the colour from before
@@ -177,6 +245,8 @@ inline bool Ground(PPCContext& ctx, uint8_t* base, uint32_t mine, uint32_t g, ui
       leave();
     }
   ctx = saved;
+  static uint32_t frames = 0;
+  if (++frames % 600 == 0) Bj3GroundFastReport(s_fast, s_slow, s_checked, s_bad);
   return true;
 }
 }  // namespace bejeweled3::mineground

@@ -33,6 +33,8 @@ inline bool Exists(const char* p) { std::FILE* f = std::fopen(p, "rb"); if (f) s
 inline bool On() { static const bool on = !Exists("ux0:data/bejeweled3/nodebris.txt"); return on; }
 inline bool CheckOn() { static const bool on = Exists("ux0:data/bejeweled3/debrischeck.txt"); return on; }
 inline bool Mine(uint32_t list) { return list == 7 || list == 10 || list == 11 || list == 14; }
+// moved here but drawn by the game: 18 (Diamond Mine's rock and gravel pieces, see bj3_rockfx_native.h; 2026-12-21)
+inline bool Moved(uint32_t list) { return Mine(list) || list == 18; }
 inline int32_t Trunc(double v) { return int32_t(uint32_t(uint64_t(rex::ppc::fctiwz(v)))); }
 inline void Report(const char* what = nullptr, int kind = 0, float want = 0, float got = 0) {
   Bj3DebrisReport(s_moved, s_left, s_checked, s_bad, s_direct, s_guest, s_lists_left, what, kind, want, got);
@@ -100,6 +102,9 @@ inline void Advance(uint8_t* base, uint32_t e, uint32_t list, const Turn* first,
       b = e436 + b;
     } else if (list == 7) {
       vx *= 0.95f;
+    } else if (list == 18) {  // 829DD358: slows down sideways, gone below the bottom line
+      vx = e72 * vx;
+      if (y > LF(base, 0x82277660u + 1444)) dead = 1;
     } else {
       const float old = vx;
       vx = e432 * vx;
@@ -174,7 +179,7 @@ inline void Flush(uint8_t* base, Late& l, uint32_t lo, uint32_t hi) {
 
 // true: every effect of the list is moved
 inline bool Step(PPCContext& ctx, uint8_t* base, uint32_t manager, uint32_t list) {
-  if (!Mine(list) || !On()) return false;
+  if (!Moved(list) || !On()) return false;
   static const bool late = !Exists("ux0:data/bejeweled3/nodebrislate.txt") && !CheckOn();
   const uint32_t lo = REX_LOAD_U32(manager + 164 + 16 * list), hi = REX_LOAD_U32(manager + 168 + 16 * list), count = (hi - lo) / 4;
   Late& l = LateOf(manager, list);
@@ -213,7 +218,7 @@ inline bool Step(PPCContext& ctx, uint8_t* base, uint32_t manager, uint32_t list
 
 // check mode: the game has moved the list now
 inline void StepDone(uint8_t* base, uint32_t manager, uint32_t list) {
-  if (s_expect.empty() || !Mine(list)) return;
+  if (s_expect.empty() || !Moved(list)) return;
   const uint32_t lo = REX_LOAD_U32(manager + 164 + 16 * list), n = (REX_LOAD_U32(manager + 168 + 16 * list) - lo) / 4;
   for (uint32_t k = 0; k < n && k < s_expect.size(); ++k) {  // the game may add glints to another list meanwhile, never to this one's start
     const uint32_t e = REX_LOAD_U32(lo + 4 * k);
@@ -233,6 +238,8 @@ inline void StepDone(uint8_t* base, uint32_t manager, uint32_t list) {
   }
   if (n < s_expect.size()) Bad("count", int(list), float(n), float(s_expect.size()));
   s_expect.clear();
+  static uint64_t next = 50000;  // check mode only: proof that the comparisons run (the draw's report needs native drawing)
+  if (s_checked >= next) { next += 50000; Report(); }
 }
 
 inline void SinCos(float a, float* s, float* c) {  // error below 1e-6 for the angles the effects use
@@ -252,9 +259,10 @@ inline void SinCos(float a, float* s, float* c) {  // error below 1e-6 for the a
 
 // true: the whole list is drawn
 inline bool Draw(PPCContext& ctx, uint8_t* base, uint32_t manager, uint32_t g, uint32_t layer, uint32_t list) {
-  if (!Mine(list) || !On()) return false;
+  if (!Moved(list) || !On()) return false;
   const uint32_t lo = REX_LOAD_U32(manager + 164 + 16 * list), hi = REX_LOAD_U32(manager + 168 + 16 * list);
   if (Late& l = LateOf(manager, list); l.n) Flush(base, l, lo, hi);
+  if (!Mine(list)) return false;  // moved here, drawn by the game
   if (!blit::NativeOn() || blit::g_capture) return false;
   if (lo == hi) return true;
   layer &= 0xFF;

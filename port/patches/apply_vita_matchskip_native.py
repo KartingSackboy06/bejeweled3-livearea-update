@@ -24,11 +24,13 @@ s = g.read_text()
 if MARK not in s:
     todo[g] = s + f'''
 // {MARK}: check mode report (matchcheck.txt)
-void Bj3MatchSkipReport(uint64_t calls, uint64_t skipped, uint64_t bad, const char* what, uint32_t where, uint32_t want, uint32_t got) {{
+void Bj3MatchSkipReport(uint64_t calls, uint64_t skipped, uint64_t by_state, uint64_t bad, const char* what, uint32_t where,
+                        uint32_t want, uint32_t got) {{
   if (what)
     REXLOG_INFO("[matchcheck] MISMATCH #{{}} at call {{}}: {{}} +{{}}: game {{:08X}}, expected {{:08X}}", bad, calls, what, where, want, got);
   else
-    REXLOG_INFO("[matchcheck] {{}} searches, {{}} without a possible match, {{}} wrong", calls, skipped, bad);
+    REXLOG_INFO("[matchcheck] {{}} searches, {{}} without a possible match ({{}} of them by gem state), {{}} wrong", calls, skipped,
+                by_state, bad);
 }}
 '''
 dst = root / 'generated/hot/bj3_matchskip_native.h'

@@ -3,8 +3,9 @@
 //   sub_8241DFB0 GetInVal(cv)   sub_82420720 Curve(cv, in)
 // Bit-exact by construction: the same operations in the same order with the generated code's own arithmetic macros
 // (REX_FMULS, REX_FSUBS, REX_FMA_EXACT, rex::ppc::fctiwz, REX_CVT_I64_F64). The game's sin (825DD678), cos (825DD758),
-// fmod (825DD838, non-finite operands only), table builder (824205C0) and spline (8241F2F0: table mode with cv+100 set:
-// the whole curve falls back to the recompiled body) are still called.
+// fmod (825DD838, non-finite operands only), table builder (824205C0, only when the definition changed) and the spline
+// builder (8241F088, first use) are still called. 2026-12-21: the spline (8241F2F0 + 8241DCC8, table mode with cv+100 set)
+// is native too; off: ux0:data/bejeweled3/nospline.txt (the whole curve then falls back to the recompiled body).
 // Off: ux0:data/bejeweled3/nocv.txt. Check: ux0:data/bejeweled3/cvcheck.txt runs the recompiled function after the
 // native one and compares the result bits (and cv+64); "[cvcheck]" log line every 65536 calls.
 #pragma once
@@ -17,6 +18,7 @@ REX_EXTERN(sub_825DD678);  // sin
 REX_EXTERN(sub_825DD758);  // cos
 REX_EXTERN(sub_825DD838);  // fmod
 REX_EXTERN(sub_824205C0);  // table mode: build the table if needed
+REX_EXTERN(sub_8241F088);  // spline: build on first use
 REX_EXTERN(__imp__sub_82420BD8);
 REX_EXTERN(__imp__sub_8241DFB0);
 REX_EXTERN(__imp__sub_82420720);
@@ -25,15 +27,20 @@ void Bj3CurvedValCheckReport(uint64_t calls, uint64_t bad, uint32_t first_mode, 
 
 namespace bejeweled3::cv {
 
-inline int Mode() {  // 0 off, 1 on, 2 check
+inline int Mode() {  // 0 off, 1 on, 2 check (the PC check build reads the same switch files, relative to its folder)
   static const int m = [] {
-#if defined(__vita__)
     if (FILE* f = std::fopen("ux0:data/bejeweled3/nocv.txt", "rb")) { std::fclose(f); return 0; }
     if (FILE* f = std::fopen("ux0:data/bejeweled3/cvcheck.txt", "rb")) { std::fclose(f); return 2; }
-#endif
     return 1;
   }();
   return m;
+}
+inline bool SplineOn() {
+  static const bool on = [] {
+    if (FILE* f = std::fopen("ux0:data/bejeweled3/nospline.txt", "rb")) { std::fclose(f); return false; }
+    return true;
+  }();
+  return on;
 }
 
 inline double D(uint8_t* base, uint32_t a) { const uint64_t v = REX_LOAD_U64(a); double d; std::memcpy(&d, &v, 8); return d; }
@@ -69,6 +76,44 @@ inline double Fmod(PPCContext& ctx, uint8_t* base, double x, double y) {
 
 double OutVal(PPCContext& ctx, uint8_t* base, uint32_t cv);
 double InVal(PPCContext& ctx, uint8_t* base, uint32_t cv);
+
+// sub_824205C0: the game rebuilds the table only when the definition (cv+32) has a new version (its first word, noted in
+// cv+36); otherwise it does nothing.
+inline void TableRefresh(PPCContext& ctx, uint8_t* base, uint32_t cv) {
+  const uint32_t def = REX_LOAD_U32(cv + 32);
+  if (!def || REX_LOAD_U32(def) == REX_LOAD_U32(cv + 36)) return;
+  GuestFrame g(ctx, base); ctx.r3.u64 = cv; ctx.lr = 0x8242076Cu; sub_824205C0(ctx, base);
+}
+
+// sub_8241F2F0 with sub_8241DCC8: the spline at table+1024. +0/+4 points (12 bytes: x, y, ...), +16/+20 segments (4 floats),
+// +32 built (the game's 8241F088 builds it on first use). Segment i holds for t below point i+1's x (Newton form).
+inline double Spline(PPCContext& ctx, uint8_t* base, uint32_t sp, double t) {
+  if (!REX_LOAD_U8(sp + 32)) {
+    GuestFrame g(ctx, base); ctx.r3.u64 = sp; ctx.f1.f64 = t; ctx.lr = 0x8241F31Cu; sub_8241F088(ctx, base);
+    if ((ctx.r3.u32 & 0xFF) == 0) return 0.0;
+    REX_STORE_U8(sp + 32, 1);
+  }
+  const uint32_t pts = REX_LOAD_U32(sp + 0), segs = REX_LOAD_U32(sp + 16);
+  const int32_t n = int32_t(REX_LOAD_U32(sp + 20) - segs) >> 4;
+  if (n != 0) {
+    uint32_t i = 0;
+    do {
+      const uint32_t p = pts + 12u * i;
+      if (t < F(base, p + 12)) {
+        const double d0 = double(float(t - F(base, p))), d1 = double(float(t - F(base, p + 12)));
+        const uint32_t c = segs + 16u * i;
+        double v = F(base, c), k = double(1.0f);
+        k = REX_FMULS(d0, k); v = double(float(REX_FMA_EXACT(F(base, c + 4), k, v)));
+        k = REX_FMULS(d0, k); v = double(float(REX_FMA_EXACT(F(base, c + 8), k, v)));
+        k = REX_FMULS(d1, k); v = double(float(REX_FMA_EXACT(F(base, c + 12), k, v)));
+        return v;
+      }
+    } while (++i < uint32_t(n));
+  }
+  const uint32_t first = REX_LOAD_U32(sp + 0);
+  const int32_t m = int32_t(REX_LOAD_U32(sp + 4) - first) / 12;  // past the last segment: the last point's y
+  return F(base, first + uint32_t(m) * 12u - 8u);
+}
 
 // sub_82420720: the curve. fallback = true when the recompiled body must run instead (nothing done yet).
 inline double Curve(PPCContext& ctx, uint8_t* base, uint32_t cv, double in, bool& fallback) {
@@ -132,10 +177,8 @@ inline double Curve(PPCContext& ctx, uint8_t* base, uint32_t cv, double in, bool
   }
   if (kind != 6) return D(base, cv + 16);
   // table mode
-  if (REX_LOAD_U8(cv + 100)) { fallback = true; return 0.0; }  // spline (8241F2F0): recompiled body
-  {
-    GuestFrame g(ctx, base); ctx.r3.u64 = cv; ctx.lr = 0x82420768u; sub_824205C0(ctx, base);
-  }
+  if (!SplineOn() && REX_LOAD_U8(cv + 100)) { fallback = true; return 0.0; }  // switch: the spline in the recompiled body
+  TableRefresh(ctx, base, cv);
   const uint32_t table = REX_LOAD_U32(cv + 56);
   if (!table) return 0.0;
   const double inMin6 = D(base, cv + 80), inMax6 = D(base, cv + 88);
@@ -147,6 +190,19 @@ inline double Curve(PPCContext& ctx, uint8_t* base, uint32_t cv, double in, bool
   if (int32_t(REX_LOAD_U32(cv + 0)) == 2) {
     if (t > double(0.5f)) t = REX_FMULS(REX_FSUBS(one, t), double(2.0f));
     else t = REX_FMULS(t, double(2.0f));
+  }
+  if (REX_LOAD_U8(cv + 100)) {  // spline (read after the refresh, as the game does)
+    const double lo = D(base, cv + 16), hi = D(base, cv + 24);
+    const double v = REX_FMA_EXACT(Spline(ctx, base, table + 1024, t), hi - lo, lo);
+    if (REX_LOAD_U8(cv + 96)) return v;
+    if (lo < hi) {
+      const double a = v > lo ? v : lo;
+      if (!(a < hi)) return hi;
+      return v > lo ? v : lo;
+    }
+    const double a = v < lo ? v : lo;
+    if (!(a > hi)) return hi;
+    return v < lo ? v : lo;
   }
   const double scaled = REX_FMULS(t, double(255.0f));
   const int32_t idx = int32_t(uint32_t(uint64_t(rex::ppc::fctiwz(scaled))));

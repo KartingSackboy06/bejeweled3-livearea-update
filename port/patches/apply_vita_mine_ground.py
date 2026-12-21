@@ -22,3 +22,14 @@ if 'mineground::Ground(' not in s:
     s = s.replace('\n', f'\n#include "../hot/bj3_mineground_native.h"  // {MARK}\n', 1)
     p.write_text(s)
     print('mine_ground: sub_829E8610', p.name)
+g = root.parent / 'src/bejeweled3_frame_hooks.cpp'
+s = g.read_text()
+if 'Bj3GroundFastReport' not in s:
+    g.write_text(s.rstrip('\n') + f'''
+
+// {MARK}: the ground's fast pictures (2026-12-21)
+void Bj3GroundFastReport(uint64_t fast, uint64_t slow, uint64_t checked, uint64_t bad) {{
+  REXLOG_INFO("[ground] {{}} pictures straight to the vertex builder, {{}} by DrawImage; {{}} compared, {{}} wrong", fast, slow, checked, bad);
+}}
+''')
+    print('mine_ground:', g.name)

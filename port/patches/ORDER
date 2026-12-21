@@ -46,6 +46,8 @@ apply_vita_menu_idle
 apply_vita_gemupd_native
 apply_vita_board_alpha
 apply_vita_lightbatch_native
+apply_vita_ore_batch
+apply_vita_rock_spray
 apply_vita_bganim_lazy
 apply_vita_draw_up
 apply_vita_gemloops_native
@@ -58,6 +60,7 @@ apply_vita_popanim
 apply_vita_speed_text
 apply_vita_speed_pictures
 apply_vita_debris_native
+apply_vita_puff_thin
 apply_vita_effect_turn
 apply_vita_quest
 apply_vita_gstate
