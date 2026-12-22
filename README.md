@@ -77,12 +77,14 @@ Working:
 
 - Boots to the menus and plays every game mode: Classic, Lightning, Zen, Quest, Poker, Ice Storm, Diamond Mine and
   Butterflies.
-- Saves and progress.
+- Saves and progress, with automatic save backups (see [Save backups](#save-backups)).
 - Sound effects and music, played by a sound engine written for the Vita.
 - The PopCap intro movie. START skips it.
 - A screen that shows the progress while the shaders are prepared on the first launch.
 - Front touch screen: swap gems, and tap windows, buttons and the on-screen button prompts.
 - A small frame rate menu (see [Frame rate menu](#frame-rate-menu)).
+- The Achievements button opens a box in the style of the game's Records screen, with the achievements and a Stats page.
+- The Quit button on the main menu goes back to the LiveArea.
 - Local leaderboards, using the game's own leaderboard screens. The Vita system username replaces the Xbox profile.
 - Achievements as Vita trophies. Every tier of every badge (Bronze, Silver, Gold, Platinum) has its own trophy, and there
   is a platinum trophy. This needs the NoTrpDrm plugin, see [Trophies](#trophies).
@@ -95,7 +97,7 @@ Known issues:
 
 - The frame rate still drops in busy moments: long cascades, the hyperspace level change and the end of a quest (see
   [Performance](#performance)).
-- The game starts slowly.
+- Starting the game takes about 30 seconds of black screen before the intro movie.
 - A few messages that should never appear still mention Xbox LIVE (for example "connection to Xbox LIVE has been
   lost").
 - Crashes have happened during testing, and long sessions are not tested enough yet.
@@ -113,6 +115,7 @@ Button mapping:
 | Pause | START |
 | Restart | SELECT |
 | Frame rate menu | Hold SELECT |
+| Achievements box: Achievements / Stats page | L / R |
 | Back | Circle |
 
 ## Performance
@@ -228,6 +231,8 @@ To build the VPK yourself as well: also git, CMake, Ninja, clang, zstd, curl and
 
 To get trophies too, see [Trophies](#trophies).
 
+To update, install the new VPK over the old one. Your saves and the game data in `ux0:data/bejeweled3/` stay.
+
 ## Building
 
 You only need this to build the VPK yourself. One command does everything: it downloads the sources, translates your
@@ -284,10 +289,18 @@ If you build the VPK yourself, the pack is made from your copy of the game, on t
 - `pgo_vita.tar.zst`: counts of which code runs often, taken from real play. The compiler uses them to make a faster
   program.
 
+## Save backups
+
+After every save the game keeps a copy of all save files in `ux0:data/bejeweled3/savebackup/` (the last three copies).
+The copy is made about 10 seconds after the last save, in the background. Each copy has a list of its files' sizes and
+checksums. If a save was cut short, for example by closing the game or a flat battery while "Saving..." was on screen,
+the next start puts back the newest copy that matches its list. Otherwise nothing is touched, so a save you copy in by
+hand stays.
+
 ## Logs
 
-The port writes logs to `ux0:data/bejeweled3/logs/`. Attach the latest one to bug reports, after removing anything
-personal.
+The port writes logs to `ux0:data/bejeweled3/logs/`, a new one at every start. Attach the latest one to bug reports,
+after removing anything personal. Old logs are not deleted: you can remove them at any time.
 
 ## License
 

@@ -120,6 +120,39 @@ def face_glyph(pack, name, size=42):
     return out
 
 
+def select_glyph(w=96, h=42):
+    """The Vita's SELECT button as a prompt glyph, the face glyphs' look (glossy dark body, white rim, magenta glow) as a capsule
+    with the word on it (the game has no such picture: drawn on ImGui's layer, patches/select_glyph_png.h). The letters are Noto Sans
+    Bold (SIL Open Font License), rendered into the picture."""
+    s = h / 42
+    bh = 25.8 * s  # the face glyphs' disk height
+    bw = w - 2 * (h - bh) / 2
+    x0, y0 = (w - bw) / 2, (h - bh) / 2
+    r = bh / 2
+    svg = f'''<svg xmlns="http://www.w3.org/2000/svg" width="{w}" height="{h}" viewBox="0 0 {w} {h}">
+  <defs>
+    <linearGradient id="g" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#5d5d68"/><stop offset="0.5" stop-color="#2e2e36"/><stop offset="1" stop-color="#17171c"/>
+    </linearGradient>
+    <linearGradient id="hl" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#ffffff" stop-opacity="0.45"/><stop offset="1" stop-color="#ffffff" stop-opacity="0.02"/>
+    </linearGradient>
+  </defs>
+  <rect x="{x0 - 1.1 * s}" y="{y0 - 1.1 * s}" width="{bw + 2.2 * s}" height="{bh + 2.2 * s}" rx="{r + 1.1 * s}" fill="#fff6fb"/>
+  <rect x="{x0}" y="{y0}" width="{bw}" height="{bh}" rx="{r}" fill="url(#g)"/>
+  <rect x="{x0 + r * 0.5}" y="{y0 + 1.2 * s}" width="{bw - r}" height="{bh * 0.42}" rx="{bh * 0.21}" fill="url(#hl)"/>
+  <text x="{w / 2}" y="{h / 2 + 4.6 * s}" text-anchor="middle" font-family="Noto Sans" font-weight="bold" font-size="{13 * s}"
+        letter-spacing="{0.6 * s}" fill="#f2eef4">SELECT</text>
+</svg>'''
+    btn = render(svg, w, h)
+    from PIL import ImageDraw
+    mask = Image.new('L', (w, h), 0)
+    ImageDraw.Draw(mask).rounded_rectangle((x0 - 1, y0 - 1, x0 + bw + 1, y0 + bh + 1), r + 1, 255)
+    out = glow(mask, 3.2 * s, MAGENTA)
+    out.alpha_composite(btn)
+    return out
+
+
 def shoulder_glyph(pack, letter, w=131, h=58):
     """Vita shoulder button: a slim dark-silver tab with the letter."""
     sym = cut_symbol(pack, f'{letter.lower()}.svg')
@@ -419,7 +452,21 @@ def build(pack, out_dir=None):
     return files
 
 
+def select_header(path):
+    """Write the SELECT glyph as a PNG byte array (patches/select_glyph_png.h)."""
+    b = io.BytesIO()
+    select_glyph().save(b, 'PNG', optimize=True)
+    d = b.getvalue()
+    lines = ['// The SELECT prompt glyph (96 x 42 PNG): our own art, tools/vita_controls_art.py select_glyph() (letters Noto Sans Bold, SIL OFL).',
+             '// Made by: tools/vita_controls_art.py --select-header patches/select_glyph_png.h. Drawn on ImGui\'s layer (ach_icons_block.cpp).',
+             'static const unsigned char kBj3SelectGlyphPng[] = {']
+    lines += ['  ' + ', '.join(f'0x{x:02x}' for x in d[i:i + 24]) + ',' for i in range(0, len(d), 24)]
+    open(path, 'w').write('\n'.join(lines + ['};']) + '\n')
+
+
 def main():
+    if len(sys.argv) == 3 and sys.argv[1] == '--select-header':
+        return select_header(sys.argv[2])
     ap = argparse.ArgumentParser()
     ap.add_argument('pack', help='folder with the six symbols (assets/buttons)')
     ap.add_argument('out')

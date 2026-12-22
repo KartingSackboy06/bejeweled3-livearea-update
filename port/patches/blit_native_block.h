@@ -5,6 +5,7 @@
 // Off when ux0:data/bejeweled3/noblit.txt exists (the recompiled body runs).
 #pragma once
 #include "bj3_small_native.h"  // ClipFan (apply_vita_small_native.py)
+#include <cmath>
 #include <cstdio>
 #include <cstring>
 #include <vector>
@@ -30,6 +31,11 @@ inline bool NativeOn() {
     return true;
   }();
   return on;
+}
+inline bool ClipZoomOn() {
+  static int on = -1;
+  if (on < 0) { FILE* f = std::fopen("ux0:data/bejeweled3/noclipzoom.txt", "rb"); if (f) std::fclose(f); on = f ? 0 : 1; }
+  return on != 0;
 }
 // The exact shortcuts below (FastData, FastFilter, the tile memo); off when ux0:data/bejeweled3/nofastst.txt exists.
 inline bool FastOn() {
@@ -366,9 +372,10 @@ inline bool FastData(uint8_t* base, uint32_t self, uint32_t img, uint32_t* out) 
 inline bool XformBlit(PPCContext& ctx, uint8_t* base) {
   if (!NativeOn()) return false;
   const uint32_t sp0 = ctx.r1.u32, F = sp0 - 480;
-  const uint32_t self = ctx.r3.u32, img = ctx.r4.u32, clip = ctx.r5.u32, colp = ctx.r6.u32, mode = ctx.r7.u32,
+  const uint32_t self = ctx.r3.u32, img = ctx.r4.u32, colp = ctx.r6.u32, mode = ctx.r7.u32,
                  rect = ctx.r8.u32, Mp = ctx.r9.u32, smooth = ctx.r10.u32;
   const float x = float(ctx.f1.f64), y = float(ctx.f2.f64);
+  uint32_t clip = ctx.r5.u32;  // a zoomed copy at F + 400 (see below)
   const bool center = REX_LOAD_U8(sp0 + 103) != 0;
   const uint64_t lr0 = ctx.lr;
   REX_STORE_U32(F, sp0);
@@ -409,6 +416,20 @@ inline bool XformBlit(PPCContext& ctx, uint8_t* base) {
       const uint32_t top = REX_LOAD_U32(self + 72) - 36;
       float T[9];
       for (int i = 0; i < 9; ++i) T[i] = LF(base, top + 4 * i);
+      // 2026-12-22 (fourth list, item 3): a dialog zooming in or out (the stack's top: scale and offset only) moved and
+      // sized the pictures but not the clip rectangle, so How to Play's three examples were cut by their unzoomed
+      // boxes. The clip goes through the same scale and offset (visual only; a copy in this frame, the caller's
+      // rectangle is not changed). Off: noclipzoom.txt.
+      if (clip && T[1] == 0.0f && T[3] == 0.0f && T[6] == 0.0f && T[7] == 0.0f && T[8] == 1.0f && T[0] > 0.0f && T[4] > 0.0f &&
+          (T[0] != 1.0f || T[4] != 1.0f) && ClipZoomOn()) {
+        const float cx = float(int32_t(REX_LOAD_U32(clip))), cy = float(int32_t(REX_LOAD_U32(clip + 4)));
+        const float cr = cx + float(int32_t(REX_LOAD_U32(clip + 8))), cb = cy + float(int32_t(REX_LOAD_U32(clip + 12)));
+        const int32_t l = int32_t(std::floor(cx * T[0] + T[2])), t = int32_t(std::floor(cy * T[4] + T[5]));
+        const int32_t r = int32_t(std::ceil(cr * T[0] + T[2])), b = int32_t(std::ceil(cb * T[4] + T[5]));
+        REX_STORE_U32(F + 400, uint32_t(l)); REX_STORE_U32(F + 404, uint32_t(t));
+        REX_STORE_U32(F + 408, uint32_t(r - l)); REX_STORE_U32(F + 412, uint32_t(b - t));
+        clip = F + 400;
+      }
       const float c0 = LF(base, 0x820007B4u);
       if (x == c0 && y == c0) {
         Mul33(R, T, B);

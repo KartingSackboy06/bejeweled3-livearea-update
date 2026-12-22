@@ -300,7 +300,7 @@ inline void Changes(uint8_t* base, uint32_t g, const uint32_t* before, std::vect
 }
 
 struct Key {
-  uint8_t b[784];
+  uint8_t b[1024];  // 2026-12-22: room for the font layers' colours
   uint32_t n = 0;
   void Put(uint32_t v) { std::memcpy(b + n, &v, 4); n += 4; }
   void Guest(uint8_t* base, uint32_t a, uint32_t len) { CopyGuest(base, b + n, a, len); n += len; }
@@ -453,6 +453,20 @@ inline bool Draw(PPCContext& ctx, uint8_t* base, Original original) {
   Key key;
   key.Put(font); key.Put(REX_LOAD_U32(font + 48)); key.Put(REX_LOAD_U8(REX_LOAD_U32(font + 20) + 112)); key.Put(len);
   for (int i = 0; i < 4; ++i) key.Put(REX_LOAD_U32(col + 4 * i));
+  {  // 2026-12-22: each active layer's pushed colour (ImageFont::PushLayerColor: font +48 the list, a node's layer at +8, its colour
+     // stack +124/+128, the top one used). The menus push white onto the selected entry: without it, a replay kept the white on the
+     // entry that had it when recorded ("the white text does not follow the gem cursor").
+    const uint32_t head = REX_LOAD_U32(font + 48);
+    uint32_t node = head ? REX_LOAD_U32(head) : 0, n = 0;
+    for (; node && node != head; node = REX_LOAD_U32(node), ++n) {
+      if (n >= 8) return false;  // more layers than the key has room for: the game draws it
+      const uint32_t c0 = REX_LOAD_U32(node + 8 + 124), c1 = REX_LOAD_U32(node + 8 + 128);
+      key.Put(c1 != c0 ? 1u : 0u);
+      if (c1 != c0) key.Guest(base, c1 - 16, 16);
+    }
+    if (!node) return false;
+    key.Put(n);
+  }
   key.Guest(base, chars, 2 * len);
   while (key.n & 3) key.b[key.n++] = 0;
   const Draw1 dr{g, REX_LOAD_U32(ctx.r1.u32 + 84), false, Whole(LF(base, g + 8)) + ctx.r5.s32, Whole(LF(base, g + 12)) + ctx.r6.s32, 0, 0};

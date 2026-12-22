@@ -1,5 +1,37 @@
 # Changelog
 
+## 1.2.0
+
+**New**
+
+- The Achievements button opens a box in the style of the game's Records screen, with the title's achievements and a
+  second page, Stats (L/R or left/right to switch). Before, the button did nothing.
+- The main menu shows "HOLD SELECT: FRAME RATE". The frame rate box has the game's blur behind it and its button sounds.
+- Save backups: after every save the game keeps a copy of the saves (the last three, in
+  `ux0:data/bejeweled3/savebackup/`). If a save was cut short, for example by closing the game while "Saving..." was
+  on screen, the next start puts the last good copy back.
+- The game's settings file is written to a new file first and then swapped in, so a cut-short write can no longer
+  leave it half written.
+
+**Faster**
+
+- The black screen at launch, before the intro movie, is about 45 s shorter.
+- Opening a mode: the long stops while the game loads its pictures are gone.
+- Butterflies: the butterflies themselves are drawn from a recording, all together, so many butterflies on the board
+  cost less.
+
+**Fixed**
+
+- The Quit button on the main menu goes back to the LiveArea instead of crashing.
+- At 30 fps, pop-ups and the settings no longer open at half speed.
+- How to Play: the example moves are no longer cut off while the box zooms open or closed.
+- Settings menus: the white text of the selected option follows the cursor again.
+- When a mode starts, the gems no longer drop over the main menu's sky for a moment.
+
+**Known issues**
+
+- Busy moments still drop below the chosen frame rate.
+
 ## 1.1.0
 
 **New**

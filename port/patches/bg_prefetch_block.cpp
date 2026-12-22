@@ -98,13 +98,26 @@ void Bj3BackgroundComes(uint32_t bg) {
   b->bg = bg;
   b->since = std::chrono::steady_clock::now();
 }
+// A mode opens: the new board's background is loaded at once, as the game does, without waiting for the card. Waiting left it empty for
+// 1-1.4 s, the mode menu's sky behind the falling gems (seen often once c98 took the load stall away). From the board's update (82A40A50):
+// a board, or a class, it did not update before.
+static std::chrono::steady_clock::time_point g_bg_board_at;
+void Bj3BackgroundBoard(uint32_t board, uint32_t type) {
+  static uint32_t was = 0, was_type = 0;
+  if (board == was && type == was_type) return;
+  was = board, was_type = type;
+  g_bg_board_at = std::chrono::steady_clock::now();
+}
 // may its animation be made now? (called each time the game would make it)
 bool Bj3BackgroundReady(uint8_t* base, uint32_t bg) {
   for (auto& b : g_bg_next) {
     if (b.bg != bg) continue;
     const auto ms = std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now() - b.since).count();
-    if ((b.asked ? !BgThere(base, b) : true) && ms < 4000) return false;
-    REXLOG_INFO("[background] {:08X}: groups {} and {} {} after {} ms", bg, b.group[0], b.group[1], b.asked && BgThere(base, b) ? "there" : "NOT there", ms);
+    const bool board = g_bg_board_at.time_since_epoch().count() != 0 &&
+                       (b.since > g_bg_board_at ? b.since - g_bg_board_at : g_bg_board_at - b.since) < std::chrono::milliseconds(1500);
+    if (!board && (b.asked ? !BgThere(base, b) : true) && ms < 4000) return false;
+    REXLOG_INFO("[background] {:08X}: groups {} and {} {} after {} ms{}", bg, b.group[0], b.group[1], b.asked && BgThere(base, b) ? "there" : "NOT there", ms,
+                board ? " (a new board: not waited for)" : "");
     b = BgNext{};
     return true;
   }

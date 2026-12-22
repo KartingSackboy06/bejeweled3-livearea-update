@@ -60,3 +60,14 @@ if 'if (!Bj3BackgroundReady(base, bg)) return;' not in s:
 if s != old:
     g.write_text(s)
     print('bg_prefetch:', g.name)
+# a new board (a mode opens): its background is not waited for (bg_prefetch_block.cpp, Bj3BackgroundBoard), from the board's update 82A40A50
+h = root / 'generated/hot/n_82A40A50.h'
+t = h.read_text()
+if MARK not in t:
+    a = 'inline void Native(PPCContext& ctx, uint8_t* base) {\n'
+    if t.count(a) != 1 or t.count('#pragma once\n') != 1:
+        sys.exit('bg_prefetch: the board update is not in n_82A40A50.h')
+    t = t.replace(a, a + f'  Bj3BackgroundBoard(ctx.r3.u32, REX_LOAD_U32(ctx.r3.u32));  // {MARK}\n')
+    t = t.replace('#pragma once\n', f'#pragma once\nvoid Bj3BackgroundBoard(uint32_t board, uint32_t type);  // {MARK}\n', 1)
+    h.write_text(t)
+    print('bg_prefetch:', h.name)
